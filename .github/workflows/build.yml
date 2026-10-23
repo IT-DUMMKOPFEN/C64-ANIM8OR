@@ -142,8 +142,17 @@ jobs:
           cp -R dist/C64-ANIM8OR.app dmg/
           ln -s /Applications dmg/Applications
           cp -R README.md LICENSE licenses dmg/
-          hdiutil create -volname "C64-ANIM8OR $VERSION" -srcfolder dmg -ov -format UDZO \
-            "release/C64-ANIM8OR-$VERSION-macos-arm64.dmg"
+          # hdiutil sometimes fails with "Resource busy" on the runners: try again
+          for try in 1 2 3 4 5; do
+            if hdiutil create -volname "C64-ANIM8OR $VERSION" -srcfolder dmg -ov -format UDZO \
+                 "release/C64-ANIM8OR-$VERSION-macos-arm64.dmg" > hdiutil.log 2>&1; then
+              break
+            fi
+            msg="$(tr '\n' ' ' < hdiutil.log)"
+            echo "::warning title=hdiutil attempt $try::$msg"
+            if [ $try -eq 5 ]; then echo "::error title=hdiutil::$msg"; exit 1; fi
+            sleep 10
+          done
 
       # ---------------------------------------------------------------- Linux
       - name: Package (Linux AppImage and tar.gz)
