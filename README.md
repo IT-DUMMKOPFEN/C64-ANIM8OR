@@ -5,7 +5,8 @@
 C64-ANIM8OR turns GIF animations and videos into black-and-white PETSCII
 animations that play on a real Commodore 64 – flicker-free and in an endless
 loop. Every C64 text character becomes one "pixel", so the picture is
-40 × 25 cells.
+40 × 25 cells – or, with the quality **quarter blocks**, every character shows
+2 × 2 quarter blocks (16 PETSCII characters) and the picture has 80 × 50 points.
 
 The data packer is an **in-house development**: a nibble-based run-length
 format with frame-to-frame commands, designed for this tool and unpacked by the
@@ -17,7 +18,10 @@ C64 in real time.
 - Every format is fitted to the C64 screen (4:3): the **centre 4:3 part** is used
 - Colour → black/white: brightness, contrast, gamma, saturation, red/green/blue,
   invert, threshold by hand or **automatic**
-- **3–25 frames per second** (a warning appears from 12 fps), start/end range
+- **Quality:** full blocks (40 × 25, data format v3) or quarter blocks
+  (80 × 50, data format v4; sharper, about 2.5–4.5× the memory)
+- **3–25 frames per second** (a warning appears from 12 fps, 10 fps with
+  quarter blocks), start/end range
 - **Side-by-side preview** of source and C64 result at the chosen frame rate
 - **C64 memory** display at the bottom with a warning, and **Fit to memory**
 - **Export**: the data (`NAME_data.asm`, ACME `!byte` lines), the fully
@@ -61,7 +65,8 @@ Python 3.10 or newer.
 | `anim8or/core/` | import, image processing, **packer**, decoder, PRG builder, export |
 | `anim8or/ui/` | the Qt user interface, help and info pages |
 | `anim8or/resources/player_template.asm` | the C64 player (ACME source, commented step by step) |
-| `anim8or/resources/player.bin` | the player assembled once (`tools/build_player.py`) |
+| `anim8or/resources/player_quarter_template.asm` | the C64 player for quarter blocks |
+| `anim8or/resources/player*.bin` | the players assembled once (`tools/build_player.py`) |
 | `tests/` | unit tests, ACME comparison, 6502 emulator test, UI test |
 | `packaging/` | PyInstaller description, icons, AppImage files |
 | `.github/workflows/` | CI (tests) and builds for Windows, macOS and Linux |
@@ -71,7 +76,7 @@ Python 3.10 or newer.
 ```sh
 pip install -r requirements-dev.txt
 python -m unittest discover -s tests -v       # ACME and py65 enable more tests
-python tools/build_player.py                  # after changing player_template.asm
+python tools/build_player.py                  # after changing a player template
 ```
 
 Builds for all systems are made by GitHub Actions (*Actions › Build › Run

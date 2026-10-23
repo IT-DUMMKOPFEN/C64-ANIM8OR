@@ -14,7 +14,8 @@ from helpers import DATA, have_module, make_gif, random_frames, rect_frames
 
 from anim8or.core import decoder, packer, project, video
 from anim8or.core.imageproc import (Adjustments, apply_colour, crop_box_4_3, fit_to_c64,
-                                    geometry_mode, otsu_threshold, to_grey)
+                                    geometry_mode, otsu_threshold, quarter_points,
+                                    quarter_symbols, to_grey)
 
 
 def rows(f):
@@ -78,6 +79,112 @@ class PackerTest(unittest.TestCase):
             self.assertLessEqual(len(line[6:].split(",")), 20)
 
 
+class QuarterTest(unittest.TestCase):
+    """Quality "quarter blocks": data format version 4."""
+
+    def test_screen_codes(self):
+        codes = packer.QUARTER_SCREEN_CODES
+        self.assertEqual(sorted(codes), sorted([255, 254, 252, 251, 225, 226, 236, 160,
+                                                127, 126, 124, 123, 96, 97, 98, 108]))
+        # the reversed character is the complement: symbols s and 15 - s differ by $80
+        # (except empty $60 / full $a0)
+        for sym in range(1, 15):
+            self.assertEqual(codes[sym] ^ 0x80, codes[15 - sym], sym)
+        self.assertEqual(codes[0], 0x60)
+        self.assertEqual(codes[15], 0xA0)
+        self.assertEqual(codes[1 | 4], 0x61)               # left half
+        self.assertEqual(codes[4 | 8], 0x62)               # lower half
+
+    def test_symbols_and_points(self):
+        rng = np.random.default_rng(5)
+        pts = (rng.random((3, 50, 80)) > 0.5).astype(np.uint8)
+        sym = quarter_symbols(pts)
+        self.assertEqual(sym.shape, (3, 25, 40))
+        self.assertTrue(np.array_equal(quarter_points(sym), pts))
+        one = np.zeros((50, 80), np.uint8)
+        one[0, 1] = 1                                        # upper right of cell 0
+        one[3, 2] = 1                                        # lower left of cell (1, 1)
+        s = quarter_symbols(one)
+        self.assertEqual(int(s[0, 0]), 2)
+        self.assertEqual(int(s[1, 1]), 4)
+
+    def test_help_example_row(self):
+        """The row example in the help page."""
+        row = bytes([0] * 12 + [8] + [15] * 6 + [4] + [0] * 20)
+        self.assertEqual(packer.row_nibbles_quarter(row), [0xC, 8, 0xF, 5, 4, 0, 0xE, 5])
+
+    def test_row_tables(self):
+        cases = [
+            ([0] * 40, [0xF, 0xA]),
+            ([15] * 40, [0, 0xF, 0xF, 9]),
+            ([3] * 40, [0] + [3] * 40),
+            ([1] + [0] * 39, [0, 1, 0, 0xF, 8]),
+            ([0] * 14 + [15] * 26, [0xE, 0, 0xF, 0xE, 0xB]),
+            ([0] * 39 + [9], [0xF, 9, 9]),
+        ]
+        for row, nib in cases:
+            self.assertEqual(packer.row_nibbles_quarter(bytes(row)), nib, row)
+
+    def test_roundtrip(self):
+        rng = np.random.default_rng(9)
+        frames = []
+        for k in range(50):
+            if k % 4 == 0:
+                f = rng.integers(0, 16, (25, 40)).astype(np.uint8)
+            elif k % 4 == 1:
+                f = np.zeros((25, 40), np.uint8)
+                f[4:12, 5:30] = 15
+                f[12, 5:30] = 12
+                f[4:12, 30] = 5
+            elif k % 4 == 2:
+                f = np.roll(frames[-1], 2, axis=0)
+            else:
+                f = frames[-1]
+            frames.append(f)
+        data, st = packer.pack((rows(f) for f in frames), quarter=True)
+        out = decoder.expand(decoder.decode(data, quarter=True))
+        self.assertEqual(out, [f.tobytes() for f in frames])
+        self.assertGreater(st.hold_frames, 0)
+        self.assertGreater(st.copy_rows + st.same_rows + st.rep_rows, 0)
+
+    def test_value_checks(self):
+        with self.assertRaises(ValueError):
+            packer.pack([[bytes([2] * 40)] * 25])                 # 2 is not 0/1
+        with self.assertRaises(ValueError):
+            packer.pack([[bytes([16] * 40)] * 25], quarter=True)
+
+    def test_convert_quarter(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = make_gif(Path(d) / "a.gif", rect_frames(), [200, 200, 200, 200])
+            clip = video.load(str(p))
+            full = project.convert(clip, project.Settings(fps=5))
+            q = project.convert(clip, project.Settings(fps=5, quality="quarter"))
+            self.assertTrue(q.quarter)
+            self.assertEqual(q.bits.shape, (4, 50, 80))
+            # a C64-sized GIF: every cell becomes empty or full, the picture stays the same
+            self.assertTrue(np.array_equal(q.bits, full.bits.repeat(2, 1).repeat(2, 2)))
+            self.assertTrue(np.array_equal(quarter_symbols(q.bits), full.bits * 15))
+            out = decoder.expand(decoder.decode(q.data, quarter=True))
+            self.assertEqual(out, [f.tobytes() for f in quarter_symbols(q.bits)])
+
+    def test_fit_quarter(self):
+        with tempfile.TemporaryDirectory() as d:
+            rng = np.random.default_rng(11)
+            frames = [(rng.random((50, 80)) > 0.5).astype(np.uint8) for _ in range(40)]
+            p = make_gif(Path(d) / "q.gif", frames, [100] * len(frames))
+            clip = video.load(str(p))
+            self.assertEqual(clip.geometry, "scaled")
+            s = project.Settings(fps=10, quality="quarter", adj=Adjustments(auto_threshold=False))
+            r = project.convert(clip, s)
+            self.assertTrue(np.array_equal(r.bits, np.stack(frames)))
+            limit = r.size // 2
+            short = project.fit_by_shortening(clip, s, limit)
+            self.assertEqual(short.quality, "quarter")
+            self.assertLessEqual(project.convert(clip, short).size, limit)
+            full = project.convert(clip, project.Settings(fps=10, adj=s.adj))
+            self.assertGreater(r.size, 2 * full.size)
+
+
 class ImageTest(unittest.TestCase):
     def test_crop_box(self):
         self.assertEqual(crop_box_4_3(1920, 1080), (240, 0, 1680, 1080))
@@ -93,16 +200,27 @@ class ImageTest(unittest.TestCase):
     def test_crop_removes_sides(self):
         img = Image.new("RGB", (1920, 1080), (255, 255, 255))
         img.paste((0, 0, 0), (240, 0, 1680, 1080))         # black centre 4:3
-        cells, preview = fit_to_c64(img)
+        cells, fine, preview = fit_to_c64(img)
         self.assertEqual(cells.shape, (25, 40, 3))
+        self.assertEqual(fine.shape, (50, 80, 3))
         self.assertEqual(int(cells.max()), 0)
+        self.assertEqual(int(fine.max()), 0)
         self.assertEqual(preview.size, (192, 144))
 
     def test_native_is_one_to_one(self):
         a = np.zeros((25, 33), np.uint8)
         a[3, 4] = 255
-        cells, _ = fit_to_c64(Image.fromarray(a, "L"))
+        cells, fine, _ = fit_to_c64(Image.fromarray(a, "L"))
         self.assertEqual(int(cells[3, 4 + 3, 0]), 255)      # centred: (40-33)//2 = 3
+        # quarter blocks: every pixel becomes 2 x 2 equal points
+        self.assertTrue(np.array_equal(fine, cells.repeat(2, 0).repeat(2, 1)))
+
+    def test_fine_points_are_finer(self):
+        img = Image.new("RGB", (320, 240), (0, 0, 0))
+        img.paste((255, 255, 255), (0, 0, 4, 4))            # the upper left 1/80 x 1/50
+        cells, fine, _ = fit_to_c64(img)
+        self.assertGreater(int(fine[0, 0, 0]), 128)
+        self.assertLess(int(cells[0, 0, 0]), 128)
 
     def test_otsu(self):
         g = np.concatenate([np.full(500, 30.0), np.full(500, 200.0)])

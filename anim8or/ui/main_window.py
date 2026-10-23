@@ -7,7 +7,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QSettings, Qt, QTimer, QUrl
 from PySide6.QtGui import QAction, QDesktopServices, QIcon, QKeySequence
-from PySide6.QtWidgets import (QApplication, QCheckBox, QDoubleSpinBox, QFileDialog,
+from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog,
                                QFormLayout, QGroupBox, QHBoxLayout, QLabel, QMainWindow,
                                QMenu, QMessageBox, QProgressBar, QProgressDialog,
                                QPushButton, QScrollArea, QSizePolicy, QSlider, QSpinBox,
@@ -31,6 +31,17 @@ GEOMETRY_TEXT = {
     "crop": "centre 4:3 area used",
 }
 RESOURCES = Path(__file__).resolve().parent.parent / "resources"
+QUALITY_TEXT = {
+    "full": "Full blocks  ·  40 × 25",
+    "quarter": "Quarter blocks  ·  80 × 50",
+}
+QUALITY_HINT = {
+    "full": "One black or white block per character cell. Smallest data, longest animations.",
+    "quarter": "Every character cell shows 2 × 2 quarter blocks (16 PETSCII characters): "
+               "sharper, but needs about 2.5 to 4.5 times the memory and more time to decode "
+               "on the C64.",
+}
+PANE_TITLE = {"full": "C64 RESULT  ·  40 × 25", "quarter": "C64 RESULT  ·  80 × 50 QUARTER BLOCKS"}
 
 
 def fmt_time(t: float) -> str:
@@ -73,6 +84,10 @@ class MainWindow(QMainWindow):
         self._build_central()
         self._build_statusbar()
         self.apply_theme(self.theme_name)
+        saved_quality = self.settings_store.value("quality")
+        if saved_quality in project.QUALITIES:
+            self.set_quality(saved_quality)
+        self._fps_warning()
         self._set_clip_loaded(False)
         geo = self.settings_store.value("geometry")
         if geo is not None:
@@ -167,7 +182,7 @@ class MainWindow(QMainWindow):
         panes = QHBoxLayout()
         panes.setSpacing(10)
         self.src_pane = Pane("SOURCE", "Open a GIF animation or a video\n(File ▸ Open… or drag a file here)")
-        self.c64_pane = Pane("C64 RESULT  ·  40 × 25", "The C64 version appears here")
+        self.c64_pane = Pane(PANE_TITLE[project.DEFAULT_QUALITY], "The C64 version appears here")
         panes.addWidget(self.src_pane, 1)
         panes.addWidget(self.c64_pane, 1)
         left.addLayout(panes, 1)
@@ -197,6 +212,21 @@ class MainWindow(QMainWindow):
         pl.setContentsMargins(0, 0, 4, 0)
         pl.setSpacing(4)
 
+        g = QGroupBox("Quality")
+        v = QVBoxLayout(g)
+        self.quality_combo = QComboBox()
+        for q in project.QUALITIES:
+            self.quality_combo.addItem(QUALITY_TEXT[q], q)
+        self.quality_combo.setToolTip("Full blocks: 40 × 25 cells (data format v3). "
+                                      "Quarter blocks: 80 × 50 points (data format v4).")
+        self.quality_combo.currentIndexChanged.connect(self._quality_changed)
+        self.quality_hint = QLabel(QUALITY_HINT[project.DEFAULT_QUALITY])
+        self.quality_hint.setObjectName("muted")
+        self.quality_hint.setWordWrap(True)
+        v.addWidget(self.quality_combo)
+        v.addWidget(self.quality_hint)
+        pl.addWidget(g)
+
         g = QGroupBox("Frame rate and range")
         f = QFormLayout(g)
         self.fps_spin = QSpinBox()
@@ -206,10 +236,7 @@ class MainWindow(QMainWindow):
         self.fps_spin.setToolTip(f"Frames per second on the C64 ({project.FPS_MIN}-{project.FPS_MAX})")
         self.fps_spin.valueChanged.connect(self._fps_changed)
         f.addRow("Frames per second", self.fps_spin)
-        self.fps_warning = QLabel(
-            "⚠ 12 fps or more may be too many frames per second: frames with lots "
-            "of detail can take longer than one frame time to decode on the C64, "
-            "and the animation then plays slower.")
+        self.fps_warning = QLabel("")
         self.fps_warning.setObjectName("warning")
         self.fps_warning.setWordWrap(True)
         self.fps_warning.setVisible(False)
@@ -422,7 +449,8 @@ class MainWindow(QMainWindow):
             self._info("Long video", f"Only the first {video.MAX_SECONDS // 60} minutes were imported.")
 
     def _set_clip_loaded(self, loaded: bool) -> None:
-        for w in (self.play_btn, self.frame_slider, self.fps_spin, self.start_spin, self.end_spin,
+        for w in (self.play_btn, self.frame_slider, self.quality_combo, self.fps_spin,
+                  self.start_spin, self.end_spin,
                   self.whole_btn, self.reset_btn, self.fit_btn, self.invert_cb, self.auto_cb,
                   *self.image_sliders):
             w.setEnabled(loaded)
@@ -440,10 +468,17 @@ class MainWindow(QMainWindow):
             invert=self.invert_cb.isChecked(), threshold=self.s_threshold.value(),
             auto_threshold=self.auto_cb.isChecked())
         return project.Settings(fps=self.fps_spin.value(), start=self.start_spin.value(),
-                                end=self.end_spin.value(), adj=adj)
+                                end=self.end_spin.value(), adj=adj, quality=self.quality())
+
+    def quality(self) -> str:
+        return self.quality_combo.currentData() or project.DEFAULT_QUALITY
+
+    def set_quality(self, quality: str) -> None:
+        self.quality_combo.setCurrentIndex(project.QUALITIES.index(quality))
 
     def apply_settings(self, s: project.Settings) -> None:
         self._updating = True
+        self.set_quality(s.quality)
         self.fps_spin.setValue(s.fps)
         self.start_spin.setValue(s.start)
         self.end_spin.setValue(s.end)
@@ -476,8 +511,23 @@ class MainWindow(QMainWindow):
             self.play_timer.setInterval(round(1000 / self.fps_spin.value()))
         self._changed()
 
+    def _quality_changed(self, *_args) -> None:
+        q = self.quality()
+        self.settings_store.setValue("quality", q)
+        self.quality_hint.setText(QUALITY_HINT[q])
+        self.c64_pane.title.setText(PANE_TITLE[q])
+        self._fps_warning()
+        self._changed()
+
     def _fps_warning(self) -> None:
-        self.fps_warning.setVisible(self.fps_spin.value() >= project.FPS_WARN)
+        q = self.quality()
+        limit = project.FPS_WARN[q]
+        what = "with quarter blocks " if q == "quarter" else ""
+        self.fps_warning.setText(
+            f"⚠ {limit} fps or more {what}may be too many frames per second: frames with "
+            "lots of detail can take longer than one frame time to decode on the C64, "
+            "and the animation then plays slower.")
+        self.fps_warning.setVisible(self.fps_spin.value() >= limit)
 
     def _auto_toggled(self, on: bool) -> None:
         self.s_threshold.setEnabled(not on and self.clip is not None)
@@ -562,8 +612,9 @@ class MainWindow(QMainWindow):
             self._set_mem_state("warn", "⚠ Almost full")
         else:
             self._set_mem_state("ok", "✔ Fits into the C64")
+        q = "quarter blocks" if r.quarter else "full blocks"
         self.mem_info.setText(f"{r.frames:,} frames  ·  {fmt_time(r.duration)}  ·  "
-                              f"{r.settings.fps} fps")
+                              f"{r.settings.fps} fps  ·  {q}")
         self._update_export_state()
 
     def _set_mem_state(self, state: str, text: str) -> None:
@@ -707,7 +758,8 @@ class MainWindow(QMainWindow):
         r = self.result
         try:
             files = exporter.export(r.data, r.bits, r.settings.fps, folder, base,
-                                    title=self.clip.name if self.clip else base)
+                                    title=self.clip.name if self.clip else base,
+                                    quarter=r.quarter)
         except (exporter.ExportError, OSError) as e:
             self._error("Export failed", str(e))
             return None

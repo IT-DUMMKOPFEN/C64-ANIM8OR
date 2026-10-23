@@ -1,4 +1,4 @@
-"""Reference decoder for the C64-ANIM8OR data format version 3.
+"""Reference decoder for the C64-ANIM8OR data formats version 3 and 4.
 
 Does exactly what the C64 player does, in Python. Used to check every export
 (the packed data must decode to the original frames) and by the tests.
@@ -7,7 +7,7 @@ Does exactly what the C64 player does, in Python. Used to check every export
 from __future__ import annotations
 
 from .packer import (CMD_COPY, CMD_END, CMD_HOLD, CMD_REP, CMD_SAME, SCR_H,
-                     SCR_W)
+                     SCR_W, SYM_EMPTY, SYM_FULL)
 
 CELLS = SCR_W * SCR_H
 
@@ -22,11 +22,11 @@ def _nibbles(data: bytes):
         yield b & 15
 
 
-def decode(data: bytes) -> list[tuple[bytes, int]]:
-    """Decode packed data.
+def decode(data: bytes, quarter: bool = False) -> list[tuple[bytes, int]]:
+    """Decode packed data (quarter=True: format version 4).
 
-    Returns a list of (frame, extra_ticks): frame is 1000 bytes (0/1, row by
-    row), extra_ticks is how many more ticks it stays on screen (HOLD).
+    Returns a list of (frame, extra_ticks): frame is 1000 bytes (0/1, or the
+    quarter-block symbols 0..15 for version 4, row by row), extra_ticks is how many more ticks it stays on screen (HOLD).
     Decoding stops at LOOP.
     """
     it = _nibbles(data)
@@ -36,6 +36,14 @@ def decode(data: bytes) -> list[tuple[bytes, int]]:
             return next(it)
         except StopIteration:
             raise DecodeError("data ends without LOOP") from None
+
+    def run_length() -> int:
+        m = nx()
+        if m < 14:
+            return m + 1
+        if m == 14:
+            return 15 + nx()
+        return 31 + nx()
 
     out: list[list] = []
     cur = bytearray()
@@ -94,17 +102,18 @@ def decode(data: bytes) -> list[tuple[bytes, int]]:
         else:
             length = t
         row = bytearray([0]) * length
-        colour = 1
-        while len(row) < SCR_W:
-            m = nx()
-            if m < 14:
-                n = m + 1
-            elif m == 14:
-                n = 15 + nx()
-            else:
-                n = 31 + nx()
-            row += bytes([colour]) * n
-            colour ^= 1
+        if quarter:
+            while len(row) < SCR_W:
+                s = nx()
+                if s == SYM_EMPTY or s == SYM_FULL:
+                    row += bytes([s]) * run_length()
+                else:
+                    row.append(s)
+        else:
+            colour = 1
+            while len(row) < SCR_W:
+                row += bytes([colour]) * run_length()
+                colour ^= 1
         if len(row) != SCR_W:
             raise DecodeError(f"row has {len(row)} cells")
         cur += row

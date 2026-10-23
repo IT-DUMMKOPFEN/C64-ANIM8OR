@@ -42,11 +42,13 @@ def run(argv: list[str]) -> int:
     from PySide6.QtWidgets import QApplication
 
     from .core import decoder, packer
+    from .core.imageproc import quarter_symbols
     from .ui.dialogs import HelpDialog, InfoDialog
     from .ui.main_window import MainWindow
 
     app = QApplication.instance() or QApplication(argv[:1])
     win = MainWindow(synchronous=True)
+    win.set_quality("full")
     win.show()
     with tempfile.TemporaryDirectory() as d:
         gif = Path(d) / "selftest.gif"
@@ -61,6 +63,16 @@ def run(argv: list[str]) -> int:
         frames = decoder.expand(decoder.decode(data))
         assert frames == [f.tobytes() for f in win.result.bits], "PRG data check failed"
         log(f"GIF -> PRG ok: {win.result.frames} frames, {len(data)} bytes")
+        win.set_quality("quarter")
+        assert win.result.bits.shape[1:] == (50, 80), "quarter-block conversion failed"
+        files = win.export_to(Path(d) / "out", "selftest_quarter")
+        assert files is not None, "quarter-block export failed"
+        data = files.prg.read_bytes()[2 + 0x1000 - 0x0801:]
+        frames = decoder.expand(decoder.decode(data, quarter=True))
+        assert frames == [f.tobytes() for f in quarter_symbols(win.result.bits)], \
+            "quarter-block PRG data check failed"
+        log(f"GIF -> PRG (quarter blocks) ok: {win.result.frames} frames, {len(data)} bytes")
+        win.set_quality("full")
         videos = [a for a in argv[1:] if not a.startswith("-")]
         for v in videos:
             win.open_file(v)

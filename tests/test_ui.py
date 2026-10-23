@@ -35,6 +35,7 @@ class UiTest(unittest.TestCase):
     def make_window(self):
         from anim8or.ui.main_window import MainWindow
         w = MainWindow(synchronous=True)
+        w.set_quality("full")
         w.resize(1360, 860)
         w.show()
         self.app.processEvents()
@@ -98,6 +99,44 @@ class UiTest(unittest.TestCase):
         self.shot(w, "04_video_night_fps_warning")
         w.close()
 
+    @unittest.skipUnless(have_module("av"), "PyAV not installed")
+    def test_quarter_blocks(self):
+        from anim8or.core import decoder
+        from anim8or.core.imageproc import quarter_symbols
+        w = self.make_window()
+        w.open_file(str(DATA / "clip_16x9.mp4"))
+        full_size = w.result.size
+        self.assertEqual(w.result.bits.shape[1:], (25, 40))
+        w.set_quality("quarter")
+        self.assertTrue(w.result.quarter)
+        self.assertEqual(w.result.bits.shape[1:], (50, 80))
+        self.assertGreater(w.result.size, full_size)
+        self.assertIn("80 × 50", w.c64_pane.title.text())
+        self.assertIn("quarter", w.mem_info.text())
+        # the frame-rate warning comes earlier with quarter blocks
+        w.fps_spin.setValue(9)
+        self.assertTrue(w.fps_warning.isHidden())
+        w.fps_spin.setValue(10)
+        self.assertFalse(w.fps_warning.isHidden())
+        self.assertIn("quarter blocks", w.fps_warning.text())
+        w.set_quality("full")
+        self.assertTrue(w.fps_warning.isHidden())
+        w.set_quality("quarter")
+        w.fps_spin.setValue(8)
+        w.frame_slider.setValue(w.result.frames // 2)
+        w.apply_theme("day")
+        self.shot(w, "09_quarter_blocks_day")
+        w.apply_theme("night")
+        self.shot(w, "10_quarter_blocks_night")
+        with tempfile.TemporaryDirectory() as d:
+            files = w.export_to(Path(d), "q")
+            data = files.prg.read_bytes()[2 + 0x1000 - 0x0801:]
+            out = decoder.expand(decoder.decode(data, quarter=True))
+            self.assertEqual(out, [f.tobytes() for f in quarter_symbols(w.result.bits)])
+            self.assertIn("symtab", files.player_asm.read_text())
+        w.set_quality("full")
+        w.close()
+
     def test_memory_warning_and_fit(self):
         from anim8or.core import packer
         w = self.make_window()
@@ -128,7 +167,8 @@ class UiTest(unittest.TestCase):
             h.show()
             text = h.browser.toPlainText()
             for needle in ("Quick start", "How the packer works", "ACME player script",
-                           "in-house development", "Fit to memory"):
+                           "in-house development", "Fit to memory", "Quarter blocks",
+                           "data format version 4"):
                 self.assertIn(needle, text)
             self.shot(h, f"07_help_{theme_name}")
             h.close()

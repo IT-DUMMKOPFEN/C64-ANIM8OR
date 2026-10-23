@@ -1,7 +1,14 @@
-"""The C64-ANIM8OR nibble packer - data format version 3.
+"""The C64-ANIM8OR nibble packer - data format version 3 and version 4.
 
 An in-house development by IT-Dummkopfen. The complete format description is
-in the in-app help (and docs/HELP.md); in short:
+in the in-app help; in short:
+
+Version 3 ("full blocks"): every cell is black or white.
+Version 4 ("quarter blocks"): every cell shows one of 16 characters made of
+2 x 2 quarter blocks, so the picture has 80 x 50 points. Only the coding of
+the rows differs (see row_nibbles_quarter); the commands are the same.
+
+Version 3 in detail:
 
 The data is a stream of 4-bit nibbles, two per byte, high nibble first.
 Every text row (40 cells) is stored as run lengths; colours are not stored
@@ -26,6 +33,17 @@ the row starts white).
 For every frame the cheapest combination of runs and commands is found with
 dynamic programming over the 25 rows. Identical consecutive frames become
 HOLD commands.
+
+Version 4: a cell value is a symbol 0..15, one bit per quarter
+(1 = upper left, 2 = upper right, 4 = lower left, 8 = lower right;
+0 = empty, 15 = full). A row is
+    first run of EMPTY cells, coded exactly like the first run of version 3
+    (0..D / E,a / F,0..A; F,B..F are the commands), then items until the
+    row has 40 cells:
+      0,len     run of EMPTY cells
+      F,len     run of FULL cells
+      1..E      one cell with this quarter-block symbol
+    len:  0..D = 1..14,  E,a = 15+a (15..30),  F,a = 31+a (31..40)
 """
 
 from __future__ import annotations
@@ -50,7 +68,31 @@ DATA_START = 0x1000
 DATA_END = 0xD000
 DATA_LIMIT = DATA_END - DATA_START          # 49152 bytes
 
-# A row is a bytes object of 40 values, 0 = black, 1 = white.
+# Version 4: the screen code of every quarter-block symbol 0..15
+# (bit 0 = upper left, bit 1 = upper right, bit 2 = lower left, bit 3 = lower right).
+QUARTER_SCREEN_CODES = (
+    0x60,  # 0   empty        (96)
+    0x7E,  # 1   upper left   (126)
+    0x7C,  # 2   upper right  (124)
+    0xE2,  # 3   upper half   (226)
+    0x7B,  # 4   lower left   (123)
+    0x61,  # 5   left half    (97)
+    0xFF,  # 6   upper right + lower left (255)
+    0xEC,  # 7   all but lower right      (236)
+    0x6C,  # 8   lower right  (108)
+    0x7F,  # 9   upper left + lower right (127)
+    0xE1,  # 10  right half   (225)
+    0xFB,  # 11  all but lower left       (251)
+    0x62,  # 12  lower half   (98)
+    0xFC,  # 13  all but upper right      (252)
+    0xFE,  # 14  all but upper left       (254)
+    0xA0,  # 15  full         (160)
+)
+SYM_EMPTY = 0
+SYM_FULL = 15
+
+# A row is a bytes object of 40 values: 0 = black, 1 = white (version 3) or
+# a quarter-block symbol 0..15 (version 4).
 Row = bytes
 Frame = Sequence[Row]       # 25 rows
 
@@ -91,6 +133,45 @@ def row_nibbles(row: Row) -> list[int]:
     return out
 
 
+def _first_run(n: int) -> list[int]:
+    """Version 3 and 4: the first run of a row (0..40 cells)."""
+    if n <= 13:
+        return [n]
+    if n <= 29:
+        return [0xE, n - 14]
+    return [0xF, n - 30]
+
+
+def _run_length(n: int) -> list[int]:
+    """Version 3 (further runs) and version 4 (run length after 0 or F): 1..40."""
+    if n <= 14:
+        return [n - 1]
+    if n <= 30:
+        return [0xE, n - 15]
+    return [0xF, n - 31]
+
+
+def row_nibbles_quarter(row: Row) -> list[int]:
+    """Version 4: the nibbles of one row of quarter-block symbols."""
+    x = 0
+    while x < SCR_W and row[x] == SYM_EMPTY:
+        x += 1
+    out = _first_run(x)
+    while x < SCR_W:
+        s = row[x]
+        if s == SYM_EMPTY or s == SYM_FULL:
+            n = 0
+            while x < SCR_W and row[x] == s:
+                n += 1
+                x += 1
+            out.append(s)
+            out += _run_length(n)
+        else:
+            out.append(s)
+            x += 1
+    return out
+
+
 @dataclass
 class PackStats:
     frames: int = 0                 # frames written (without HOLD repeats)
@@ -106,8 +187,13 @@ class PackStats:
 
 @dataclass
 class Packer:
-    """Packs frames one by one. Call add_frame() for every frame, then finish()."""
+    """Packs frames one by one. Call add_frame() for every frame, then finish().
 
+    quarter=False: format version 3 (cells 0/1); quarter=True: version 4
+    (cells are quarter-block symbols 0..15).
+    """
+
+    quarter: bool = False
     nibbles: bytearray = field(default_factory=bytearray)
     stats: PackStats = field(default_factory=PackStats)
     _prev: tuple | None = None
@@ -123,6 +209,9 @@ class Packer:
         cur = tuple(bytes(r) for r in frame)
         if len(cur) != SCR_H or any(len(r) != SCR_W for r in cur):
             raise ValueError("a frame must have 25 rows of 40 cells")
+        top = SYM_FULL if self.quarter else 1
+        if any(max(r) > top for r in cur):
+            raise ValueError(f"cell values must be 0..{top}")
         if self._prev is not None and cur == self._prev:
             self._pending_hold += 1
             self.stats.hold_frames += 1
@@ -164,7 +253,7 @@ class Packer:
     def _rle(self, row: Row) -> list[int]:
         nib = self._row_cache.get(row)
         if nib is None:
-            nib = row_nibbles(row)
+            nib = row_nibbles_quarter(row) if self.quarter else row_nibbles(row)
             self._row_cache[row] = nib
         return nib
 
@@ -239,18 +328,19 @@ class Packer:
         st.frames += 1
 
 
-def pack(frames: Iterable[Frame]) -> tuple[bytes, PackStats]:
+def pack(frames: Iterable[Frame], quarter: bool = False) -> tuple[bytes, PackStats]:
     """Pack a whole animation. Returns (data bytes, statistics)."""
-    p = Packer()
+    p = Packer(quarter=quarter)
     for f in frames:
         p.add_frame(f)
     data = p.finish()
     return data, p.stats
 
 
-def max_frames_that_fit(frames: Iterable[Frame], limit: int = DATA_LIMIT) -> int:
+def max_frames_that_fit(frames: Iterable[Frame], limit: int = DATA_LIMIT,
+                        quarter: bool = False) -> int:
     """How many frames from the start of the sequence fit into `limit` bytes."""
-    p = Packer()
+    p = Packer(quarter=quarter)
     n = 0
     for f in frames:
         p.add_frame(f)

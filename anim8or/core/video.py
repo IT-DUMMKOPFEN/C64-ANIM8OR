@@ -2,6 +2,7 @@
 
 Every source frame is reduced right away to what the converter needs:
     * the mean colour of the 40 x 25 C64 cells (after the 4:3 centre crop)
+    * the same at 80 x 50 points, for the quarter-block quality
     * a small preview picture
 plus the time at which the frame appears. Sampling for the chosen frame rate
 happens later and is exact: for a time t the frame that is visible at t is
@@ -56,8 +57,10 @@ class SourceClip:
     truncated: bool = False           # longer than MAX_SECONDS
     starts: list = field(default_factory=list)      # start time of each kept frame
     cells_list: list = field(default_factory=list)  # (25, 40, 3) uint8 per kept frame
+    fine_list: list = field(default_factory=list)   # (50, 80, 3) uint8 per kept frame
     previews: list = field(default_factory=list)    # encoded preview picture per kept frame
     cells: np.ndarray | None = None                 # stacked cells (K, 25, 40, 3)
+    fine: np.ndarray | None = None                  # stacked points (K, 50, 80, 3)
 
     @property
     def name(self) -> str:
@@ -70,9 +73,12 @@ class SourceClip:
     def finalize(self) -> None:
         if self.cells_list:
             self.cells = np.stack(self.cells_list)
+            self.fine = np.stack(self.fine_list)
         else:
             self.cells = np.zeros((0, 25, 40, 3), np.uint8)
+            self.fine = np.zeros((0, 50, 80, 3), np.uint8)
         self.cells_list = []
+        self.fine_list = []
 
     def frame_at(self, t: float) -> int:
         """Index of the kept frame that is visible at time t (seconds)."""
@@ -105,7 +111,7 @@ class _Builder:
             g1 = math.ceil(end * GRID_FPS - EPS)
             if g1 <= g0 and self.clip.starts:      # never visible on the 1/25 s grid
                 return
-        cells, preview = fit_to_c64(get_image())
+        cells, fine, preview = fit_to_c64(get_image())
         buf = io.BytesIO()
         if self.clip.geometry == "native":
             preview_small = Image.fromarray(cells, "RGB")
@@ -114,6 +120,7 @@ class _Builder:
             preview.save(buf, "JPEG", quality=88)
         self.clip.starts.append(start)
         self.clip.cells_list.append(cells)
+        self.clip.fine_list.append(fine)
         self.clip.previews.append(buf.getvalue())
         self.clip.duration = end
 

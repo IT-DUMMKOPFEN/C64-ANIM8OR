@@ -6,7 +6,9 @@
 <p>{{APP}} converts a GIF animation or a video into a black-and-white
 animation for the Commodore&nbsp;64. Every C64 text character (8&times;8
 pixels) becomes one &ldquo;pixel&rdquo; of the animation, so the picture is
-40&nbsp;&times;&nbsp;25 cells. The frames are packed with the {{APP}} packer
+40&nbsp;&times;&nbsp;25 cells. With the quality <b>quarter blocks</b> every
+character shows 2&nbsp;&times;&nbsp;2 quarter blocks instead, and the picture has
+80&nbsp;&times;&nbsp;50 points. The frames are packed with the {{APP}} packer
 and played by a small, flicker-free player program on the C64.</p>
 
 <h3>Contents</h3>
@@ -14,6 +16,7 @@ and played by a small, flicker-free player program on the C64.</p>
 <li><a href="#quick">Quick start: from a video to a running C64 program</a></li>
 <li><a href="#import">Importing GIFs and videos</a></li>
 <li><a href="#crop">How the picture is fitted to the C64 screen (4:3)</a></li>
+<li><a href="#quality">Quality: full blocks or quarter blocks</a></li>
 <li><a href="#fps">Frame rate and range</a></li>
 <li><a href="#image">Image settings</a></li>
 <li><a href="#bw">Black and white: the threshold</a></li>
@@ -32,6 +35,8 @@ and played by a small, flicker-free player program on the C64.</p>
 <ol>
 <li><b>Open</b> a GIF or a video: <i>File &#9656; Open&hellip;</i> or drag the file
 into the window.</li>
+<li>Choose the <b>Quality</b>: <i>Full blocks</i> (40&nbsp;&times;&nbsp;25, smallest
+data) or <i>Quarter blocks</i> (80&nbsp;&times;&nbsp;50, sharper, more memory).</li>
 <li>Choose the <b>frames per second</b> (3&ndash;25; 5&ndash;8 works well) and, for
 long videos, the part you want with <b>Start</b> and <b>End</b>.</li>
 <li>Improve the picture with the <b>Image</b> settings. Leave
@@ -42,7 +47,7 @@ long videos, the part you want with <b>Start</b> and <b>End</b>.</li>
 <b>Fit to memory</b>.</li>
 <li>Click <b>Export ASM + PRG&hellip;</b>, choose a folder and a name.</li>
 <li>Start the exported <b>.prg</b> in the VICE emulator or on a real C64
-(see <a href="#run">section 10</a>).</li>
+(see <a href="#run">section 11</a>).</li>
 </ol>
 
 <!-- ================================================================== -->
@@ -80,20 +85,59 @@ the C64 screen: one pixel = one cell, centred, the rest stays black.</td></tr>
 It is reduced to 40&times;25 cells, so each cell covers 36&times;43.2 pixels.</p>
 <p>A 4:3 source (640&times;480, 1024&times;768 &hellip;) is used completely. A
 portrait video (9:16) loses its top and bottom instead.</p>
+<p>With the quality <i>quarter blocks</i> the same area is reduced to
+80&nbsp;&times;&nbsp;50 points instead (a C64-sized picture: every pixel becomes
+2&nbsp;&times;&nbsp;2 equal points).</p>
 
 <!-- ================================================================== -->
-<h2><a name="fps"></a>4. Frame rate and range</h2>
+<h2><a name="quality"></a>4. Quality: full blocks or quarter blocks</h2>
+<table>
+<tr><th></th><th>Full blocks</th><th>Quarter blocks</th></tr>
+<tr><td>Picture</td><td>40&nbsp;&times;&nbsp;25 cells, each black or white</td>
+<td>80&nbsp;&times;&nbsp;50 points: every cell shows one of 16 PETSCII characters
+made of 2&nbsp;&times;&nbsp;2 quarter blocks</td></tr>
+<tr><td>Memory</td><td>smallest</td><td>about 2.5 to 4.5 times as much &ndash; roughly a
+third of the length fits</td></tr>
+<tr><td>Decoding on the C64</td><td>fastest</td><td>up to about 1.5 times the time
+(warning from 10&nbsp;fps instead of 12&nbsp;fps)</td></tr>
+<tr><td>Data format</td><td>version 3</td><td>version 4 (<a href="#quarter">section 12.8</a>)</td></tr>
+<tr><td>Best for</td><td>long animations, pixel art made for 40&nbsp;&times;&nbsp;25</td>
+<td>videos with fine shapes and diagonal edges</td></tr>
+</table>
+<p>The 16 characters are all in the C64 character ROM (screen codes, as written
+into screen memory):</p>
+<table>
+<tr><th>Symbol</th><th>Character</th><th>Screen code</th><th>Symbol</th><th>Character</th><th>Screen code</th></tr>
+<tr><td>0</td><td>empty</td><td>96 ($60)</td><td>8</td><td>&#9623; lower right</td><td>108 ($6C)</td></tr>
+<tr><td>1</td><td>&#9624; upper left</td><td>126 ($7E)</td><td>9</td><td>&#9626; upper left + lower right</td><td>127 ($7F)</td></tr>
+<tr><td>2</td><td>&#9629; upper right</td><td>124 ($7C)</td><td>10</td><td>&#9616; right half</td><td>225 ($E1)</td></tr>
+<tr><td>3</td><td>&#9600; upper half</td><td>226 ($E2)</td><td>11</td><td>&#9628; all but lower left</td><td>251 ($FB)</td></tr>
+<tr><td>4</td><td>&#9622; lower left</td><td>123 ($7B)</td><td>12</td><td>&#9604; lower half</td><td>98 ($62)</td></tr>
+<tr><td>5</td><td>&#9612; left half</td><td>97 ($61)</td><td>13</td><td>&#9625; all but upper right</td><td>252 ($FC)</td></tr>
+<tr><td>6</td><td>&#9630; upper right + lower left</td><td>255 ($FF)</td><td>14</td><td>&#9631; all but upper left</td><td>254 ($FE)</td></tr>
+<tr><td>7</td><td>&#9627; all but lower right</td><td>236 ($EC)</td><td>15</td><td>&#9608; full</td><td>160 ($A0)</td></tr>
+</table>
+<p>The symbol has one bit per quarter: 1 = upper left, 2 = upper right,
+4 = lower left, 8 = lower right. The preview, the memory display, Fit to memory
+and the export always use the chosen quality. A source that is not larger than
+40&nbsp;&times;&nbsp;25 pixels gains nothing from quarter blocks.</p>
+
+<!-- ================================================================== -->
+<h2><a name="fps"></a>5. Frame rate and range</h2>
 <p><b>Frames per second</b> (3&ndash;25) is the speed of the animation on the C64.
 For every frame time <i>t</i> = Start + <i>k</i>/fps the source frame that is
 visible at <i>t</i> is used, so the animation runs at the same speed as the
 source.</p>
-<p class="note">&#9888; From 12 frames per second on, {{APP}} shows a warning.
+<p class="note">&#9888; From 12 frames per second on (10 with quarter blocks),
+{{APP}} shows a warning.
 The player decodes every frame while the previous one is shown. Frames with
 lots of detail (many small runs, few repeated rows) can take longer than
 1/12&nbsp;s to decode; the player then simply shows the previous frame a little
 longer, so the animation becomes slower than chosen. Typical videos play fine
 up to about 20&ndash;25 fps; a full checkerboard pattern manages only about
-12&nbsp;fps.</p>
+12&nbsp;fps. Quarter blocks need up to about 1.5 times the decoding time: in the
+tests a very busy video (many small changing shapes) played correctly up to
+10&nbsp;fps, typical videos up to about 16&nbsp;fps.</p>
 <p>A higher frame rate also needs more memory: twice the fps means about twice
 the data.</p>
 <p><b>Start</b> and <b>End</b> select the part of the source (in seconds).
@@ -104,7 +148,7 @@ alternately every 8th and 9th video frame. This version supports <b>PAL
 only</b>.</p>
 
 <!-- ================================================================== -->
-<h2><a name="image"></a>5. Image settings</h2>
+<h2><a name="image"></a>6. Image settings</h2>
 <p>The settings are applied to every frame in this order. The source preview
 shows the result in colour, the C64 preview in black and white.</p>
 <table>
@@ -122,12 +166,12 @@ brightness values around the middle.</td></tr>
 darkens them; black and white stay as they are.</td></tr>
 <tr><td>Invert</td><td>on/off</td><td>Swaps black and white.</td></tr>
 </table>
-<p>Then the brightness of every cell is calculated
+<p>Then the brightness of every cell (with quarter blocks: of every point) is calculated
 (0.299&nbsp;R + 0.587&nbsp;G + 0.114&nbsp;B) and compared with the threshold.</p>
 <p><b>Reset image settings</b> sets everything back to neutral.</p>
 
 <!-- ================================================================== -->
-<h2><a name="bw"></a>6. Black and white: the threshold</h2>
+<h2><a name="bw"></a>7. Black and white: the threshold</h2>
 <p>A cell becomes <b>white</b> if its brightness is at least the threshold
 (1&ndash;255), otherwise <b>black</b>. There is no dithering on purpose: clean
 areas look better in 40&times;25 cells and need far less memory.</p>
@@ -142,17 +186,18 @@ value.</p>
 <b>Invert</b> helps when the important parts are dark.</p>
 
 <!-- ================================================================== -->
-<h2><a name="preview"></a>7. The preview</h2>
+<h2><a name="preview"></a>8. The preview</h2>
 <p>Left: the source (the 4:3 part that is used, with the colour settings).
-Right: the C64 result exactly as the C64 will show it, with the frame number
-and the threshold. Both are shown side by side for the same moment.</p>
+Right: the C64 result exactly as the C64 will show it (40&nbsp;&times;&nbsp;25
+blocks, or 80&nbsp;&times;&nbsp;50 points with quarter blocks), with the frame
+number and the threshold. Both are shown side by side for the same moment.</p>
 <p><b>Play</b> (or <b>Space</b>) plays the animation at the chosen frame rate;
 the frame rate is shown next to the timeline. Drag the timeline to look at
 single frames. Every change of a setting updates the preview and the memory
 display.</p>
 
 <!-- ================================================================== -->
-<h2><a name="memory"></a>8. C64 memory and Fit to memory</h2>
+<h2><a name="memory"></a>9. C64 memory and Fit to memory</h2>
 <p>The player keeps the animation in the C64 memory from $1000 to $CFFF:
 <b>{{LIMIT}} bytes</b>. The bar at the bottom of the window shows how much the
 current animation needs:</p>
@@ -163,8 +208,9 @@ current animation needs:</p>
 export is disabled until it does</td></tr>
 </table>
 <p>What needs memory: the number of frames, and how much changes from frame to
-frame. Still parts, large black or white areas and repeated rows cost almost
-nothing; noisy, detailed pictures cost a lot. A higher threshold or a little
+frame, and the quality: quarter blocks need about 2.5 to 4.5 times as much. Still
+parts, large black or white areas and repeated rows cost almost nothing; noisy,
+detailed pictures cost a lot. A higher threshold or a little
 contrast often removes noise and saves memory.</p>
 <p><b>Fit to memory</b> makes a too large animation fit:</p>
 <ul>
@@ -175,7 +221,7 @@ last frame that still fits.</li>
 </ul>
 
 <!-- ================================================================== -->
-<h2><a name="export"></a>9. Export: the three files</h2>
+<h2><a name="export"></a>10. Export: the three files</h2>
 <p><b>Export ASM + PRG&hellip;</b> asks for a folder and a name, for example
 <code>intro</code>, and writes:</p>
 <table>
@@ -187,7 +233,8 @@ It plays the animation endlessly on a black screen with a black border.</td></tr
 header.</td></tr>
 <tr><td><code>intro_player.asm</code></td><td>The player as fully commented ACME
 source. It includes <code>intro_data.asm</code> and builds
-<code>intro.prg</code>.</td></tr>
+<code>intro.prg</code>. With quarter blocks it is the quarter-block player (data
+format version 4).</td></tr>
 </table>
 <p>The .prg is exactly what ACME makes from the two .asm files, byte for byte.
 You only need ACME if you want to change the player:</p>
@@ -196,12 +243,12 @@ You only need ACME if you want to change the player:</p>
 exactly the frames of the preview.</p>
 <p>Layout of the .prg in the C64 memory:</p>
 <pre>$0801-$080C   BASIC line  "2026 SYS2061"
-$080D-$0A6E   player code, tables, variables
+$080D-$0A6E   player code, tables, variables  (quarter blocks: up to $0A90)
 $0A6F-$0FFF   zero bytes (screen B is at $0C00 while playing)
 $1000-...     the packed animation data</pre>
 
 <!-- ================================================================== -->
-<h2><a name="run"></a>10. Running the animation on the C64 or in VICE</h2>
+<h2><a name="run"></a>11. Running the animation on the C64 or in VICE</h2>
 <h3>VICE emulator</h3>
 <p>Drag the .prg into the VICE window, or start it with <code>x64sc intro.prg</code>.
 Use the PAL C64 model (default).</p>
@@ -214,12 +261,12 @@ RUN</pre>
 the C64 to stop it.</p>
 
 <!-- ================================================================== -->
-<h2><a name="packer"></a>11. How the packer works (in detail)</h2>
+<h2><a name="packer"></a>12. How the packer works (in detail)</h2>
 <p>The packer is an in-house development by {{AUTHOR}}. It was designed for
 exactly this job: very small black-and-white frames that the C64 can unpack in
 real time.</p>
 
-<h3>11.1 Rows and runs</h3>
+<h3>12.1 Rows and runs</h3>
 <p>Each frame is 25 rows of 40 cells. A row is stored as <b>run lengths</b>:
 how many cells of the same colour follow each other. The colours are
 <b>not</b> stored: with two colours they always alternate. Every row starts
@@ -230,13 +277,13 @@ length 0. The decoder knows that a row is complete when its runs add up to
 runs:  B2  W3  B1  W4  B10  W6  B14
 stored: 2, 3, 1, 4, 10, 6, 14</pre>
 
-<h3>11.2 Nibbles</h3>
+<h3>12.2 Nibbles</h3>
 <p>The data is a stream of <b>nibbles</b> (4-bit values 0&ndash;15, written as hex
 digits 0&ndash;F). Two nibbles share one byte, the <b>high nibble first</b>:
 the byte $3A holds the nibbles 3 and A. Rows and frames do not start at byte
 boundaries; the stream simply continues.</p>
 
-<h3>11.3 The run tables</h3>
+<h3>12.3 The run tables</h3>
 <p>Most runs are short (in typical videos 85&nbsp;% are 1&ndash;14 cells), so a short
 run needs only one nibble. E and F announce a longer run whose length is in the
 next nibble.</p>
@@ -247,7 +294,7 @@ next nibble.</p>
 <tr><td><code>F,a</code></td><td>length 30 + a (30&ndash;40)</td><td><code>F,a</code></td><td>length 31 + a (31&ndash;40)</td></tr>
 </table>
 
-<h3>11.4 Commands</h3>
+<h3>12.4 Commands</h3>
 <p>At the start of a row, <code>F</code> followed by <code>B</code>&ndash;<code>F</code> is a
 command instead of a run (a first run is at most 40 = <code>F,A</code>):</p>
 <table>
@@ -262,7 +309,7 @@ command instead of a run (a first run is at most 40 = <code>F,A</code>):</p>
 <p>Identical frames are not stored again: they become one HOLD. The first frame
 never uses SAME or COPY, so the animation can start over at any time.</p>
 
-<h3>11.5 Example rows, nibble by nibble</h3>
+<h3>12.5 Example rows, nibble by nibble</h3>
 <pre>Completely black row:   B40            -&gt; first run 40 = 30+10 -&gt; F,A
                                           bytes: $FA                     (1 byte)
 
@@ -281,7 +328,7 @@ byte = first&nbsp;&times;&nbsp;16 + second. Example: E and 1 give
 %1110&nbsp;0001 = $E1. Unpacking: the high nibble is the byte shifted right 4
 times, the low nibble is the byte AND $0F.</p>
 
-<h3>11.6 A complete small animation</h3>
+<h3>12.6 A complete small animation</h3>
 <p>Four frames: a white 10&times;5 block (rows 10&ndash;14) on black, then the same
 block one cell to the right, shown for three frames.</p>
 <pre>!byte $fa,$fd,$8e,$19,$e0,$fd,$3f,$af,$d8,$ff,$fb,$9e,$29,$df,$d3,$fb,$9f,$ff,$e0,$2f
@@ -304,7 +351,7 @@ Frames 3-4 F,E,0,2   HOLD 2: show frame 2 two more times
           0          padding to a whole byte</pre>
 <p>22 bytes for 4&times;1000 cells.</p>
 
-<h3>11.7 How the packer decides</h3>
+<h3>12.7 How the packer decides</h3>
 <p>For every frame the packer finds the <b>cheapest</b> description of the 25 rows
 with dynamic programming: going from row 24 back to row 0 it tries, for every
 row, runs, REPEAT, SAME and COPY with all possible lengths, and keeps the
@@ -321,8 +368,42 @@ runs, then REPEAT, SAME, COPY.</p>
 <p>Result for a 3:39 minute test video at 5&nbsp;fps (1,096 frames): 48,500
 bytes. Stored as plain screens it would need 1,096,000 bytes.</p>
 
+<h3><a name="quarter"></a>12.8 Quarter blocks: data format version 4</h3>
+<p>With quarter blocks a cell is not black or white but one of 16 symbols
+(see <a href="#quality">section 4</a>), so the colours no longer alternate and
+the rows need a different coding. Everything else stays the same: nibbles, the
+commands SAME, COPY, REPEAT, HOLD, LOOP and END, and how the packer decides.</p>
+<p>A row starts with a run of <b>empty</b> cells, coded exactly like the first
+run of version 3 (<code>0..D</code>, <code>E,a</code>, <code>F,0..A</code>; length 0
+when the row starts with something else; <code>F,B..F</code> are the commands).
+Then come items until the row has 40 cells:</p>
+<table>
+<tr><th>Nibbles</th><th>Meaning</th></tr>
+<tr><td><code>0,len</code></td><td>a run of <b>empty</b> cells</td></tr>
+<tr><td><code>F,len</code></td><td>a run of <b>full</b> cells</td></tr>
+<tr><td><code>1..E</code></td><td><b>one</b> cell with this quarter-block symbol</td></tr>
+</table>
+<p><code>len</code> uses the table of the further runs of version 3:
+<code>0..D</code> = 1&ndash;14, <code>E,a</code> = 15&nbsp;+&nbsp;a,
+<code>F,a</code> = 31&nbsp;+&nbsp;a. The quarter-block characters appear mostly at
+the edges of shapes, between larger empty and full areas, so a single nibble
+per edge cell is enough.</p>
+<pre>Row:    12 empty, &#9623;, 6 full, &#9622;, 20 empty
+        first run 12        -&gt; C
+        &#9623; (symbol 8)        -&gt; 8
+        6 full              -&gt; F, 6-1 = 5
+        &#9622; (symbol 4)        -&gt; 4
+        20 empty            -&gt; 0, 20 = 15+5 -&gt; E,5
+        nibbles C 8 F 5 4 0 E 5  =  bytes $C8 $F5 $40 $E5   (4 bytes)
+
+Completely full row:    0 | F, 40 = 31+9 -&gt; F,9   nibbles 0 F F 9   (2 bytes)
+Completely empty row:   F,A                                         (1 byte)</pre>
+<p>The quarter-block player turns a symbol into its screen code with a table of
+16 bytes (<code>symtab</code>). Data of version 3 and version 4 cannot be mixed:
+each needs its own player, and {{APP}} always exports the matching one.</p>
+
 <!-- ================================================================== -->
-<h2><a name="player"></a>12. The ACME player script, step by step</h2>
+<h2><a name="player"></a>13. The ACME player script, step by step</h2>
 <p>The exported <code>*_player.asm</code> is written as a tutorial: it is divided
 into STEP&nbsp;0 to STEP&nbsp;9 in the order the program runs, and every group of
 instructions is commented.</p>
@@ -343,14 +424,14 @@ a counter; when it reaches 50, the next frame is due and 50 is subtracted.</li>
 <table>
 <tr><th>Step</th><th>What it does</th></tr>
 <tr><td>STEP 0</td><td>Settings you can change (see below). ACME checks them.</td></tr>
-<tr><td>STEP 1</td><td>Constants: screens, $D018 values, screen codes $20 (black) and $A0 (white), command numbers, zero-page pointers.</td></tr>
+<tr><td>STEP 1</td><td>Constants: screens, $D018 values, screen codes $20 (black) and $A0 (white) &ndash; with quarter blocks $60 (empty) and $A0 (full) &ndash;, command numbers, zero-page pointers.</td></tr>
 <tr><td>STEP 2</td><td>The BASIC line <code>2026 SYS2061</code>, so the program starts with RUN.</td></tr>
 <tr><td>STEP 3</td><td>Initialisation: BASIC ROM off ($01 = $36) for more RAM, CIA interrupts off, black border and background, both screens cleared, colour RAM white, raster interrupt at line 251.</td></tr>
 <tr><td>STEP 4</td><td>Main loop: wait until the hidden screen is free, decode the next frame into it, report &ldquo;ready&rdquo;.</td></tr>
-<tr><td>STEP 5</td><td>The decoder: row start, first run, further runs, and every command (SAME, REPEAT, COPY, HOLD, LOOP, END).</td></tr>
-<tr><td>STEP 6</td><td>Helpers: <code>getnib</code> (next nibble), <code>getbyte</code>, <code>fill</code> (draw a run), <code>copyrow</code>, <code>nextrow</code>.</td></tr>
+<tr><td>STEP 5</td><td>The decoder: row start, first run, further runs (quarter blocks: runs of empty or full cells and single characters), and every command (SAME, REPEAT, COPY, HOLD, LOOP, END).</td></tr>
+<tr><td>STEP 6</td><td>Helpers: <code>getnib</code> (next nibble), <code>getbyte</code>, <code>getlen</code> (quarter blocks: a run length), <code>fill</code> (draw a run), <code>copyrow</code>, <code>nextrow</code>.</td></tr>
 <tr><td>STEP 7</td><td>Raster interrupt: timing counter, HOLD, screen switch.</td></tr>
-<tr><td>STEP 8</td><td>Tables and variables.</td></tr>
+<tr><td>STEP 8</td><td>Tables and variables (quarter blocks: also <code>symtab</code>, the screen codes of the 16 characters).</td></tr>
 <tr><td>STEP 9</td><td>The data: <code>!source "*_data.asm"</code> at $1000, with a size check.</td></tr>
 </table>
 
@@ -359,8 +440,8 @@ a counter; when it reaches 50, the next frame is due and 50 is subtracted.</li>
 <tr><th>Setting</th><th>Default</th><th>Meaning</th></tr>
 <tr><td><code>FPS</code></td><td>as exported</td><td>frames per second; must match the data</td></tr>
 <tr><td><code>VSYNC_HZ</code></td><td>50</td><td>PAL. (60 = NTSC, not tested in this version)</td></tr>
-<tr><td><code>COL_BLACK</code></td><td>0</td><td>C64 colour of black cells, border and background</td></tr>
-<tr><td><code>COL_WHITE</code></td><td>1</td><td>C64 colour of white cells (e.g. 14 = light blue)</td></tr>
+<tr><td><code>COL_BLACK</code></td><td>0</td><td>C64 colour of black cells (empty parts), border and background</td></tr>
+<tr><td><code>COL_WHITE</code></td><td>1</td><td>C64 colour of white cells (filled parts; e.g. 14 = light blue)</td></tr>
 <tr><td><code>ZP</code></td><td>$02</td><td>first of 6 zero-page bytes used by the player</td></tr>
 <tr><td><code>DATA_START</code></td><td>$1000</td><td>where the data begins</td></tr>
 </table>
@@ -368,7 +449,7 @@ a counter; when it reaches 50, the next frame is due and 50 is subtracted.</li>
 <h3>Memory map while playing</h3>
 <pre>$02-$07       pointers prev, src, dst
 $0400-$07E7   screen A
-$0801-$0A6E   BASIC line and player
+$0801-$0A6E   BASIC line and player (quarter blocks: up to $0A90)
 $0C00-$0FE7   screen B
 $1000-$CFFF   animation data (max. {{LIMIT}} bytes)
 $D800-$DBE7   colour RAM (white)</pre>
@@ -379,20 +460,21 @@ $D800-$DBE7   colour RAM (white)</pre>
 e.g. &ldquo;animation data too large&rdquo;.</p>
 
 <!-- ================================================================== -->
-<h2><a name="trouble"></a>13. Troubleshooting and tips</h2>
+<h2><a name="trouble"></a>14. Troubleshooting and tips</h2>
 <table>
 <tr><th>Problem</th><th>Solution</th></tr>
 <tr><td>The memory bar is red</td><td>Use <b>Fit to memory</b>, choose a shorter range, a lower frame rate, or reduce noise (contrast, threshold).</td></tr>
 <tr><td>The picture is almost all black or all white</td><td>Switch on Automatic threshold, or change Brightness / Gamma.</td></tr>
 <tr><td>The subject disappears in the background</td><td>Raise Contrast, try the Red / Green / Blue channels, or Invert.</td></tr>
 <tr><td>Flickering noise in dark areas</td><td>Lower the Brightness a little or raise the threshold; it also saves memory.</td></tr>
-<tr><td>Plays slower than chosen on the C64</td><td>Too much detail for the frame rate: choose a lower frame rate (see the warning from 12&nbsp;fps).</td></tr>
+<tr><td>Plays slower than chosen on the C64</td><td>Too much detail for the frame rate: choose a lower frame rate (see the warning from 12&nbsp;fps, 10&nbsp;fps with quarter blocks).</td></tr>
+<tr><td>Quarter blocks do not fit into the memory</td><td>They need about 2.5 to 4.5 times as much: use <b>Fit to memory</b>, a shorter range, a lower frame rate, or Full blocks.</td></tr>
 <tr><td>A video cannot be opened</td><td>The file may be damaged or use an unusual codec. Convert it to MP4 (H.264) and try again.</td></tr>
 <tr><td>macOS says the app cannot be checked</td><td>The app is not signed. Right-click it and choose <i>Open</i>, or allow it in <i>System Settings &#9656; Privacy &amp; Security</i>.</td></tr>
 </table>
 
 <!-- ================================================================== -->
-<h2><a name="keys"></a>14. Keyboard shortcuts</h2>
+<h2><a name="keys"></a>15. Keyboard shortcuts</h2>
 <table>
 <tr><td>Ctrl+O / &#8984;O</td><td>Open</td></tr>
 <tr><td>Ctrl+E / &#8984;E</td><td>Export</td></tr>

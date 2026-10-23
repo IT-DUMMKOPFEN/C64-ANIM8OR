@@ -24,7 +24,10 @@ app and choose *Open*, or allow it in *System Settings › Privacy & Security*.
 - Centre 4:3 crop for every other format (e.g. 16:9)
 - Colour → black/white with brightness, contrast, gamma, saturation, RGB
   channels, invert, manual or automatic threshold
-- 3–25 frames per second (warning from 12 fps), start/end range
+- Quality: full blocks (40 × 25) or quarter blocks (80 × 50 with 16 PETSCII
+  quarter-block characters, data format v4, about 2.5–4.5× the memory)
+- 3–25 frames per second (warning from 12 fps, 10 fps with quarter blocks),
+  start/end range
 - Side-by-side preview (source and C64 result) at the chosen frame rate
 - C64 memory display with warning, *Fit to memory* (shorten or lower the fps)
 - Export: data as ACME `!byte` source, the commented ACME player source and a

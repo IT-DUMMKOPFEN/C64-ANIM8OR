@@ -12,8 +12,11 @@ from scratch for this tool. It stores every text row as alternating run
 lengths in 4-bit nibbles &ndash; the colours are not stored at all, because
 black and white always alternate &ndash; and adds its own frame-to-frame
 commands (SAME, COPY, REPEAT, HOLD, LOOP, END). For every frame it chooses the
-cheapest combination by dynamic programming. The matching C64 player unpacks
-the data in real time, directly from memory, while the animation is running.</p>
+cheapest combination by dynamic programming. For the quality <i>quarter
+blocks</i> (80&nbsp;&times;&nbsp;50 points with 16 PETSCII characters) it has a
+second row coding, data format version 4, with the same commands. The matching
+C64 player unpacks the data in real time, directly from memory, while the
+animation is running.</p>
 <p>The complete description of the format is in the Help page.</p>
 
 <h2>Version</h2>

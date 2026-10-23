@@ -1,7 +1,8 @@
 """Image processing: from a source picture to 40 x 25 black/white cells.
 
 Pipeline for every frame:
-    1. geometry      centre-crop to 4:3 and scale to 40 x 25 cells (see fit_to_c64)
+    1. geometry      centre-crop to 4:3 and scale to 40 x 25 cells, and to
+                     80 x 50 points for the quarter-block quality (see fit_to_c64)
     2. colour        red/green/blue gain, saturation, brightness, contrast, gamma
     3. grey          luminance  0.299 R + 0.587 G + 0.114 B
     4. invert        optional
@@ -22,6 +23,8 @@ from .packer import SCR_H, SCR_W
 PREVIEW_W, PREVIEW_H = 192, 144
 # Intermediate size used for the 4:3 crop before the reduction to cells.
 WORK_W, WORK_H = 320, 240
+# Quarter-block quality: every cell is split into 2 x 2 points.
+FINE_W, FINE_H = 2 * SCR_W, 2 * SCR_H
 
 LUMA = np.array([0.299, 0.587, 0.114])
 LUMA_INT = np.array([299.0, 587.0, 114.0])   # exact integer weights, / 1000
@@ -58,10 +61,11 @@ def crop_box_4_3(w: int, h: int) -> tuple[int, int, int, int]:
     return 0, top, w, top + ch
 
 
-def fit_to_c64(img: Image.Image) -> tuple[np.ndarray, Image.Image]:
-    """Return (cells, preview).
+def fit_to_c64(img: Image.Image) -> tuple[np.ndarray, np.ndarray, Image.Image]:
+    """Return (cells, fine, preview).
 
     cells    uint8 array (25, 40, 3): the mean colour of every C64 cell
+    fine     uint8 array (50, 80, 3): the mean colour of every quarter of a cell
     preview  RGB picture PREVIEW_W x PREVIEW_H (4:3) of the same area
     """
     img = img.convert("RGB")
@@ -71,16 +75,38 @@ def fit_to_c64(img: Image.Image) -> tuple[np.ndarray, Image.Image]:
         canvas = Image.new("RGB", (SCR_W, SCR_H), (0, 0, 0))
         canvas.paste(img, ((SCR_W - w) // 2, (SCR_H - h) // 2))
         cells = np.asarray(canvas, dtype=np.uint8).copy()
+        fine = cells.repeat(2, axis=0).repeat(2, axis=1)       # one cell = 2 x 2 equal points
         preview = canvas.resize((PREVIEW_W, PREVIEW_H), Image.NEAREST)
-        return cells, preview
+        return cells, fine, preview
     if mode == "scaled":
-        cells_img = img.resize((SCR_W, SCR_H), Image.BOX)
-        preview = img.resize((PREVIEW_W, PREVIEW_H), Image.BOX)
-        return np.asarray(cells_img, dtype=np.uint8).copy(), preview
-    work = img.crop(crop_box_4_3(w, h)).resize((WORK_W, WORK_H), Image.BOX)
-    cells_img = work.resize((SCR_W, SCR_H), Image.BOX)
+        work = img
+    else:
+        work = img.crop(crop_box_4_3(w, h)).resize((WORK_W, WORK_H), Image.BOX)
+    cells = np.asarray(work.resize((SCR_W, SCR_H), Image.BOX), dtype=np.uint8).copy()
+    fine = np.asarray(work.resize((FINE_W, FINE_H), Image.BOX), dtype=np.uint8).copy()
     preview = work.resize((PREVIEW_W, PREVIEW_H), Image.BOX)
-    return np.asarray(cells_img, dtype=np.uint8).copy(), preview
+    return cells, fine, preview
+
+
+def quarter_symbols(points: np.ndarray) -> np.ndarray:
+    """(..., 50, 80) points 0/1 -> (..., 25, 40) quarter-block symbols 0..15.
+
+    bit 0 = upper left, bit 1 = upper right, bit 2 = lower left, bit 3 = lower right
+    """
+    p = points.astype(np.uint8)
+    return (p[..., 0::2, 0::2] | p[..., 0::2, 1::2] << 1
+            | p[..., 1::2, 0::2] << 2 | p[..., 1::2, 1::2] << 3)
+
+
+def quarter_points(symbols: np.ndarray) -> np.ndarray:
+    """The reverse of quarter_symbols: (..., 25, 40) symbols -> (..., 50, 80) points."""
+    s = np.asarray(symbols, dtype=np.uint8)
+    out = np.zeros(s.shape[:-2] + (2 * s.shape[-2], 2 * s.shape[-1]), np.uint8)
+    out[..., 0::2, 0::2] = s & 1
+    out[..., 0::2, 1::2] = (s >> 1) & 1
+    out[..., 1::2, 0::2] = (s >> 2) & 1
+    out[..., 1::2, 1::2] = (s >> 3) & 1
+    return out
 
 
 # ---------------------------------------------------------------------------

@@ -18,7 +18,7 @@ def pil_to_qimage(img: Image.Image) -> QImage:
 
 
 def bits_to_qimage(bits: np.ndarray) -> QImage:
-    """(25, 40) array of 0/1 -> 40 x 25 grey image (black / white)."""
+    """(25, 40) or (50, 80) array of 0/1 -> grey image of that size (black / white)."""
     arr = np.ascontiguousarray((bits.astype(np.uint8) * 255))
     h, w = arr.shape
     return QImage(arr.tobytes(), w, h, w, QImage.Format.Format_Grayscale8).copy()
