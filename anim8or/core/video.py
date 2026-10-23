@@ -146,26 +146,29 @@ def _load_gif(path: str, progress: ProgressFn, cancel: CancelFn) -> SourceClip:
         im = Image.open(path)
     except Exception as e:  # noqa: BLE001
         raise ImportError_(f"Cannot read the GIF: {e}") from e
-    n = getattr(im, "n_frames", 1)
-    w, h = im.size
-    clip = SourceClip(path=path, kind="GIF", width=w, height=h,
-                      geometry=geometry_mode(w, h), source_frames=n, source_fps=0.0)
-    b = _Builder(clip, keep_all=True)
-    t_ms = 0
-    for i in range(n):
-        _check_cancel(cancel)
-        im.seek(i)
-        d = im.info.get("duration") or 0
-        if d < GIF_MIN_DELAY_MS:
-            d = 100
-        if t_ms / 1000.0 >= MAX_SECONDS:
-            clip.truncated = True
-            break
-        frame = im.convert("RGB")
-        b.add(t_ms / 1000.0, (t_ms + d) / 1000.0, lambda f=frame: f)
-        t_ms += d
-        if progress:
-            progress((i + 1) / n)
+    try:
+        n = getattr(im, "n_frames", 1)
+        w, h = im.size
+        clip = SourceClip(path=path, kind="GIF", width=w, height=h,
+                          geometry=geometry_mode(w, h), source_frames=n, source_fps=0.0)
+        b = _Builder(clip, keep_all=True)
+        t_ms = 0
+        for i in range(n):
+            _check_cancel(cancel)
+            im.seek(i)
+            d = im.info.get("duration") or 0
+            if d < GIF_MIN_DELAY_MS:
+                d = 100
+            if t_ms / 1000.0 >= MAX_SECONDS:
+                clip.truncated = True
+                break
+            frame = im.convert("RGB")
+            b.add(t_ms / 1000.0, (t_ms + d) / 1000.0, lambda f=frame: f)
+            t_ms += d
+            if progress:
+                progress((i + 1) / n)
+    finally:
+        im.close()
     clip.source_fps = len(clip.starts) / clip.duration if clip.duration else 0.0
     clip.finalize()
     if clip.kept_frames == 0:
