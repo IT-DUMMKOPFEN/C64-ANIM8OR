@@ -1,0 +1,146 @@
+"""Smoke test of the user interface (runs without a screen) and screenshots.
+
+Screenshots are written to $SCREENSHOT_DIR (default: tests/_screenshots).
+"""
+
+from __future__ import annotations
+
+import math
+import os
+import tempfile
+import unittest
+from pathlib import Path
+
+import numpy as np
+
+from helpers import DATA, have_module, make_gif, random_frames, rect_frames
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+SHOTS = Path(os.environ.get("SCREENSHOT_DIR", Path(__file__).parent / "_screenshots"))
+
+
+@unittest.skipUnless(have_module("PySide6"), "PySide6 not installed")
+class UiTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        from PySide6.QtCore import QSettings
+        from PySide6.QtWidgets import QApplication
+        QSettings.setDefaultFormat(QSettings.Format.IniFormat)
+        cls.tmp_settings = tempfile.mkdtemp()
+        QSettings.setPath(QSettings.Format.IniFormat, QSettings.Scope.UserScope, cls.tmp_settings)
+        cls.app = QApplication.instance() or QApplication([])
+        cls.app.setStyle("Fusion")
+        SHOTS.mkdir(parents=True, exist_ok=True)
+
+    def make_window(self):
+        from anim8or.ui.main_window import MainWindow
+        w = MainWindow(synchronous=True)
+        w.resize(1360, 860)
+        w.show()
+        self.app.processEvents()
+        return w
+
+    def shot(self, widget, name):
+        self.app.processEvents()
+        widget.grab().save(str(SHOTS / f"{name}.png"))
+
+    def test_empty_window_both_themes(self):
+        w = self.make_window()
+        self.assertFalse(w.export_btn.isEnabled())
+        w.apply_theme("day")
+        self.shot(w, "01_empty_day")
+        w.apply_theme("night")
+        self.shot(w, "02_empty_night")
+        w.close()
+
+    def test_gif_workflow(self):
+        w = self.make_window()
+        with tempfile.TemporaryDirectory() as d:
+            frames = rect_frames() + random_frames(30, seed=2)
+            p = make_gif(Path(d) / "demo.gif", frames, [100] * len(frames))
+            w.open_file(str(p))
+            self.assertIsNotNone(w.result)
+            self.assertEqual(w.result.frames,
+                             math.ceil(len(frames) * 0.1 * w.fps_spin.value() - 1e-6))
+            self.assertTrue(w.export_btn.isEnabled())
+            self.assertIn("Fits", w.mem_state.text())
+            # frame-rate warning from 12 fps on
+            w.fps_spin.setValue(11)
+            self.assertTrue(w.fps_warning.isHidden())
+            w.fps_spin.setValue(12)
+            self.assertFalse(w.fps_warning.isHidden())
+            self.assertEqual(w.result.settings.fps, 12)
+            w.fps_spin.setValue(6)
+            # manual threshold and invert change the result
+            before = w.result.bits.copy()
+            w.invert_cb.setChecked(True)
+            self.assertTrue(np.array_equal(w.result.bits, 1 - before))
+            w.invert_cb.setChecked(False)
+            # export
+            files = w.export_to(Path(d) / "out", "demo")
+            for f in files.all():
+                self.assertTrue(f.exists() and f.stat().st_size > 0, f)
+        w.close()
+
+    @unittest.skipUnless(have_module("av"), "PyAV not installed")
+    def test_mp4_preview_and_screenshots(self):
+        w = self.make_window()
+        w.open_file(str(DATA / "clip_16x9.mp4"))
+        self.assertIsNotNone(w.result)
+        self.assertEqual(w.clip.geometry, "crop")
+        w.frame_slider.setValue(w.result.frames // 2)
+        self.assertEqual(w.frame_pos, w.result.frames // 2)
+        w.apply_theme("day")
+        self.shot(w, "03_video_day")
+        w.apply_theme("night")
+        w.fps_spin.setValue(14)                      # shows the warning
+        w.frame_slider.setValue(w.result.frames // 3)
+        self.shot(w, "04_video_night_fps_warning")
+        w.close()
+
+    def test_memory_warning_and_fit(self):
+        from anim8or.core import packer
+        w = self.make_window()
+        with tempfile.TemporaryDirectory() as d:
+            # pure noise at 25 fps for 60 s does not fit into the C64
+            rng = np.random.default_rng(4)
+            frames = [(rng.random((25, 40)) > 0.5).astype(np.uint8) for _ in range(150)]
+            p = make_gif(Path(d) / "noise.gif", frames, [400] * len(frames))
+            w.open_file(str(p))
+            w.fps_spin.setValue(25)
+            self.assertGreater(w.result.size, packer.DATA_LIMIT)
+            self.assertFalse(w.export_btn.isEnabled())
+            self.assertIn("TOO LARGE", w.mem_state.text())
+            w.apply_theme("night")
+            self.shot(w, "05_too_large_night")
+            w.fit_to_memory("shorten")
+            self.assertLessEqual(w.result.size, packer.DATA_LIMIT)
+            self.assertTrue(w.export_btn.isEnabled())
+            self.assertEqual(w.result.settings.fps, 25)
+            w.apply_theme("day")
+            self.shot(w, "06_after_fit_day")
+        w.close()
+
+    def test_help_and_info(self):
+        from anim8or.ui.dialogs import HelpDialog, InfoDialog
+        for theme_name in ("day", "night"):
+            h = HelpDialog(theme_name)
+            h.show()
+            text = h.browser.toPlainText()
+            for needle in ("Quick start", "How the packer works", "ACME player script",
+                           "in-house development", "Fit to memory"):
+                self.assertIn(needle, text)
+            self.shot(h, f"07_help_{theme_name}")
+            h.close()
+            i = InfoDialog(theme_name)
+            i.show()
+            text = i.browser.toPlainText()
+            self.assertIn("Idea and packer by IT-Dummkopfen", text)
+            self.assertIn("in-house development", text)
+            self.assertIn("0.8a", i.windowTitle() + text)
+            self.shot(i, f"08_info_{theme_name}")
+            i.close()
+
+
+if __name__ == "__main__":
+    unittest.main()

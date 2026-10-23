@@ -1,0 +1,4 @@
+#!/bin/sh
+# Start script of the C64-ANIM8OR AppImage
+HERE="$(dirname "$(readlink -f "$0")")"
+exec "$HERE/usr/lib/C64-ANIM8OR/C64-ANIM8OR" "$@"

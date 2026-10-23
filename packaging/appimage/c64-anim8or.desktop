@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=C64-ANIM8OR
+GenericName=C64 PETSCII animation converter
+Comment=Convert GIF animations and videos into C64 PETSCII animations (experimental)
+Exec=C64-ANIM8OR %f
+Icon=c64-anim8or
+Terminal=false
+Categories=Graphics;Development;
+MimeType=image/gif;video/mp4;

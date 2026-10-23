@@ -1,0 +1,755 @@
+"""The main window of C64-ANIM8OR."""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+from PySide6.QtCore import QSettings, Qt, QTimer, QUrl
+from PySide6.QtGui import QAction, QDesktopServices, QIcon, QKeySequence
+from PySide6.QtWidgets import (QApplication, QCheckBox, QDoubleSpinBox, QFileDialog,
+                               QFormLayout, QGroupBox, QHBoxLayout, QLabel, QMainWindow,
+                               QMenu, QMessageBox, QProgressBar, QProgressDialog,
+                               QPushButton, QScrollArea, QSizePolicy, QSlider, QSpinBox,
+                               QToolButton, QVBoxLayout, QWidget)
+
+from .. import APP_NAME, AUTHOR, STATUS, VERSION
+from ..core import export as exporter
+from ..core import packer, project, video
+from ..core.imageproc import Adjustments, preview_adjusted
+from . import theme
+from .dialogs import HelpDialog, InfoDialog
+from .tasks import Task, TaskRunner
+from .widgets import LabeledSlider, Pane, bits_to_qimage, pil_to_qimage
+
+VIDEO_SUFFIXES = (".gif", ".mp4", ".m4v", ".mov", ".webm", ".mkv", ".avi")
+OPEN_FILTER = ("Animations and videos (*.gif *.mp4 *.m4v *.mov *.webm *.mkv *.avi);;"
+               "GIF animations (*.gif);;MP4 videos (*.mp4 *.m4v);;All files (*)")
+GEOMETRY_TEXT = {
+    "native": "C64-sized picture, used 1:1 (centred)",
+    "scaled": "C64 proportions, scaled down",
+    "crop": "centre 4:3 area used",
+}
+RESOURCES = Path(__file__).resolve().parent.parent / "resources"
+
+
+def fmt_time(t: float) -> str:
+    m, s = divmod(max(0.0, t), 60)
+    return f"{int(m):02d}:{s:04.1f}"
+
+
+class MainWindow(QMainWindow):
+    def __init__(self, synchronous: bool = False):
+        super().__init__()
+        self.synchronous = synchronous            # used by the tests: no worker threads
+        self.settings_store = QSettings(AUTHOR, APP_NAME)
+        self.runner = TaskRunner(self)
+        self.clip: video.SourceClip | None = None
+        self.result: project.Result | None = None
+        self.frame_pos = 0
+        self._gen = 0
+        self._busy_fit = False
+        self._updating = False
+        self._import_cancel = False
+        self._preview_cache: dict = {}
+        self.theme_name = self._initial_theme()
+
+        self.setWindowTitle(f"{APP_NAME} {VERSION} - {STATUS}")
+        icon = RESOURCES / "icon.png"
+        if icon.exists():
+            self.setWindowIcon(QIcon(str(icon)))
+        self.setAcceptDrops(True)
+        self.resize(1280, 800)
+
+        self.play_timer = QTimer(self)
+        self.play_timer.timeout.connect(self._next_frame)
+        self.recompute_timer = QTimer(self)
+        self.recompute_timer.setSingleShot(True)
+        self.recompute_timer.setInterval(150)
+        self.recompute_timer.timeout.connect(self.recompute)
+
+        self._build_actions()
+        self._build_menu_and_toolbar()
+        self._build_central()
+        self._build_statusbar()
+        self.apply_theme(self.theme_name)
+        self._set_clip_loaded(False)
+        geo = self.settings_store.value("geometry")
+        if geo is not None:
+            self.restoreGeometry(geo)
+
+    # ------------------------------------------------------------------ setup
+
+    def _initial_theme(self) -> str:
+        saved = self.settings_store.value("theme")
+        if saved in theme.THEMES:
+            return saved
+        try:
+            if QApplication.styleHints().colorScheme() == Qt.ColorScheme.Dark:
+                return "night"
+        except AttributeError:
+            pass
+        return "day"
+
+    def _build_actions(self) -> None:
+        self.act_open = QAction("Open…", self)
+        self.act_open.setShortcut(QKeySequence.StandardKey.Open)
+        self.act_open.setToolTip("Open a GIF animation or a video (MP4 …)")
+        self.act_open.triggered.connect(self.open_dialog)
+
+        self.act_export = QAction("Export…", self)
+        self.act_export.setShortcut(QKeySequence("Ctrl+E"))
+        self.act_export.setToolTip("Save the data (.asm), the player (.asm) and the program (.prg)")
+        self.act_export.triggered.connect(self.export_dialog)
+
+        self.act_night = QAction("Night mode", self)
+        self.act_night.setCheckable(True)
+        self.act_night.setShortcut(QKeySequence("Ctrl+T"))
+        self.act_night.setToolTip("Switch between day mode and the C64-blue night mode")
+        self.act_night.toggled.connect(lambda on: self.apply_theme("night" if on else "day"))
+
+        self.act_play = QAction("Play", self)
+        self.act_play.setShortcut(QKeySequence("Space"))
+        self.act_play.triggered.connect(self.toggle_play)
+
+        self.act_help = QAction("Help", self)
+        self.act_help.setShortcut(QKeySequence.StandardKey.HelpContents)
+        self.act_help.triggered.connect(self.show_help)
+
+        self.act_info = QAction("Info", self)
+        self.act_info.triggered.connect(self.show_info)
+
+        self.act_quit = QAction("Quit", self)
+        self.act_quit.setShortcut(QKeySequence.StandardKey.Quit)
+        self.act_quit.triggered.connect(self.close)
+
+    def _build_menu_and_toolbar(self) -> None:
+        mb = self.menuBar()
+        m = mb.addMenu("&File")
+        m.addAction(self.act_open)
+        m.addAction(self.act_export)
+        m.addSeparator()
+        m.addAction(self.act_quit)
+        m = mb.addMenu("&View")
+        m.addAction(self.act_night)
+        m.addAction(self.act_play)
+        m = mb.addMenu("&Help")
+        m.addAction(self.act_help)
+        m.addAction(self.act_info)
+
+        tb = self.addToolBar("Main")
+        tb.setObjectName("mainToolbar")
+        tb.setMovable(False)
+        tb.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
+        for a in (self.act_open, self.act_export):
+            tb.addAction(a)
+        tb.addSeparator()
+        tb.addAction(self.act_night)
+        tb.addSeparator()
+        tb.addAction(self.act_help)
+        tb.addAction(self.act_info)
+        spacer = QWidget()
+        spacer.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        tb.addWidget(spacer)
+        badge = QLabel(f"{APP_NAME}  {VERSION}  ·  {STATUS.upper()} TOOL  ")
+        badge.setObjectName("badge")
+        badge.setToolTip("Experimental version: please report problems.")
+        tb.addWidget(badge)
+
+    def _build_central(self) -> None:
+        central = QWidget()
+        root = QHBoxLayout(central)
+        root.setContentsMargins(10, 4, 10, 6)
+        root.setSpacing(10)
+
+        # ---- left: previews and transport --------------------------------
+        left = QVBoxLayout()
+        panes = QHBoxLayout()
+        panes.setSpacing(10)
+        self.src_pane = Pane("SOURCE", "Open a GIF animation or a video\n(File ▸ Open… or drag a file here)")
+        self.c64_pane = Pane("C64 RESULT  ·  40 × 25", "The C64 version appears here")
+        panes.addWidget(self.src_pane, 1)
+        panes.addWidget(self.c64_pane, 1)
+        left.addLayout(panes, 1)
+
+        transport = QHBoxLayout()
+        self.play_btn = QPushButton("▶  Play")
+        self.play_btn.setToolTip("Play / pause the preview (Space)")
+        self.play_btn.clicked.connect(self.toggle_play)
+        self.frame_slider = QSlider(Qt.Orientation.Horizontal)
+        self.frame_slider.setRange(0, 0)
+        self.frame_slider.valueChanged.connect(self._slider_moved)
+        self.time_label = QLabel("00:00.0 / 00:00.0")
+        self.time_label.setObjectName("muted")
+        self.fps_label = QLabel("")
+        self.fps_label.setObjectName("paneTitle")
+        transport.addWidget(self.play_btn)
+        transport.addWidget(self.frame_slider, 1)
+        transport.addWidget(self.time_label)
+        transport.addSpacing(10)
+        transport.addWidget(self.fps_label)
+        left.addLayout(transport)
+        root.addLayout(left, 1)
+
+        # ---- right: settings ------------------------------------------------
+        panel = QWidget()
+        pl = QVBoxLayout(panel)
+        pl.setContentsMargins(0, 0, 4, 0)
+        pl.setSpacing(4)
+
+        g = QGroupBox("Frame rate and range")
+        f = QFormLayout(g)
+        self.fps_spin = QSpinBox()
+        self.fps_spin.setRange(project.FPS_MIN, project.FPS_MAX)
+        self.fps_spin.setValue(project.DEFAULT_FPS)
+        self.fps_spin.setSuffix(" fps")
+        self.fps_spin.setToolTip(f"Frames per second on the C64 ({project.FPS_MIN}-{project.FPS_MAX})")
+        self.fps_spin.valueChanged.connect(self._fps_changed)
+        f.addRow("Frames per second", self.fps_spin)
+        self.fps_warning = QLabel(
+            "⚠ 12 fps or more may be too many frames per second: frames with lots "
+            "of detail can take longer than one frame time to decode on the C64, "
+            "and the animation then plays slower.")
+        self.fps_warning.setObjectName("warning")
+        self.fps_warning.setWordWrap(True)
+        self.fps_warning.setVisible(False)
+        f.addRow(self.fps_warning)
+        self.start_spin = QDoubleSpinBox()
+        self.end_spin = QDoubleSpinBox()
+        for sp in (self.start_spin, self.end_spin):
+            sp.setDecimals(2)
+            sp.setSingleStep(0.1)
+            sp.setSuffix(" s")
+            sp.valueChanged.connect(self._changed)
+        self.start_spin.setToolTip("Start of the part of the source that is converted")
+        self.end_spin.setToolTip("End of the part of the source that is converted")
+        f.addRow("Start", self.start_spin)
+        f.addRow("End", self.end_spin)
+        self.whole_btn = QPushButton("Use the whole clip")
+        self.whole_btn.clicked.connect(self._use_whole_clip)
+        f.addRow(self.whole_btn)
+        pl.addWidget(g)
+
+        g = QGroupBox("Image")
+        v = QVBoxLayout(g)
+        self.s_brightness = LabeledSlider("Brightness", -100, 100, 0, "{:+d}")
+        self.s_contrast = LabeledSlider("Contrast", -100, 100, 0, "{:+d}")
+        self.s_gamma = LabeledSlider("Gamma", 20, 300, 100, "{:.2f}", 0.01,
+                                     "Above 1 brightens the mid tones, below 1 darkens them")
+        self.s_saturation = LabeledSlider("Saturation", 0, 200, 100, "{:d} %")
+        self.s_red = LabeledSlider("Red", 0, 200, 100, "{:d} %", tooltip="Strength of the red channel")
+        self.s_green = LabeledSlider("Green", 0, 200, 100, "{:d} %", tooltip="Strength of the green channel")
+        self.s_blue = LabeledSlider("Blue", 0, 200, 100, "{:d} %", tooltip="Strength of the blue channel")
+        self.image_sliders = [self.s_brightness, self.s_contrast, self.s_gamma, self.s_saturation,
+                              self.s_red, self.s_green, self.s_blue]
+        for s in self.image_sliders:
+            s.valueChanged.connect(self._changed)
+            v.addWidget(s)
+        self.invert_cb = QCheckBox("Invert (swap black and white)")
+        self.invert_cb.toggled.connect(self._changed)
+        v.addWidget(self.invert_cb)
+        pl.addWidget(g)
+
+        g = QGroupBox("Black / white")
+        v = QVBoxLayout(g)
+        self.auto_cb = QCheckBox("Automatic threshold")
+        self.auto_cb.setChecked(True)
+        self.auto_cb.setToolTip("Finds the threshold that separates dark and bright areas best "
+                                "(Otsu's method, over all frames of the range)")
+        self.auto_cb.toggled.connect(self._auto_toggled)
+        self.s_threshold = LabeledSlider("Threshold", 1, 255, 128, "{:d}",
+                                         tooltip="Brightness from which a cell becomes white")
+        self.s_threshold.valueChanged.connect(self._changed)
+        self.s_threshold.setEnabled(False)
+        v.addWidget(self.auto_cb)
+        v.addWidget(self.s_threshold)
+        self.reset_btn = QPushButton("Reset image settings")
+        self.reset_btn.clicked.connect(self._reset_image)
+        v.addWidget(self.reset_btn)
+        pl.addWidget(g)
+
+        g = QGroupBox("C64 memory and export")
+        v = QVBoxLayout(g)
+        self.fit_btn = QToolButton()
+        self.fit_btn.setObjectName("fitButton")
+        self.fit_btn.setText("Fit to memory  ▾")
+        self.fit_btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
+        self.fit_btn.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.fit_btn.setToolTip("Make the animation fit into the C64 memory")
+        fit_menu = QMenu(self.fit_btn)
+        self.act_fit_shorten = QAction("Shorten the animation (keep the frame rate)", self)
+        self.act_fit_shorten.triggered.connect(lambda: self.fit_to_memory("shorten"))
+        self.act_fit_fps = QAction("Lower the frame rate (keep the length)", self)
+        self.act_fit_fps.triggered.connect(lambda: self.fit_to_memory("fps"))
+        fit_menu.addAction(self.act_fit_shorten)
+        fit_menu.addAction(self.act_fit_fps)
+        self.fit_btn.setMenu(fit_menu)
+        v.addWidget(self.fit_btn)
+        self.export_btn = QPushButton("Export ASM + PRG…")
+        self.export_btn.setObjectName("primary")
+        self.export_btn.clicked.connect(self.export_dialog)
+        v.addWidget(self.export_btn)
+        pl.addWidget(g)
+        pl.addStretch(1)
+
+        scroll = QScrollArea()
+        scroll.setWidget(panel)
+        scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.setFixedWidth(330)
+        root.addWidget(scroll)
+        self.setCentralWidget(central)
+
+    def _build_statusbar(self) -> None:
+        sb = self.statusBar()
+        sb.setSizeGripEnabled(False)
+        w = QWidget()
+        lay = QHBoxLayout(w)
+        lay.setContentsMargins(8, 2, 8, 2)
+        lay.setSpacing(10)
+        title = QLabel("C64 MEMORY")
+        title.setObjectName("paneTitle")
+        self.mem_bar = QProgressBar()
+        self.mem_bar.setRange(0, packer.DATA_LIMIT)
+        self.mem_bar.setValue(0)
+        self.mem_bar.setMinimumWidth(320)
+        self.mem_bar.setFormat(f"0 / {packer.DATA_LIMIT:,} bytes")
+        self.mem_bar.setProperty("state", "ok")
+        self.mem_state = QLabel("No animation")
+        self.mem_state.setObjectName("memState")
+        self.mem_state.setProperty("state", "ok")
+        self.mem_info = QLabel("")
+        self.mem_info.setObjectName("muted")
+        lay.addWidget(title)
+        lay.addWidget(self.mem_bar, 1)
+        lay.addWidget(self.mem_state)
+        lay.addWidget(self.mem_info)
+        sb.addPermanentWidget(w, 1)
+
+    # ------------------------------------------------------------------ theme
+
+    def apply_theme(self, name: str) -> None:
+        self.theme_name = name
+        app = QApplication.instance()
+        app.setPalette(theme.palette(name))
+        app.setStyleSheet(theme.stylesheet(name))
+        t = theme.THEMES[name]
+        for pane in (self.src_pane, self.c64_pane):
+            pane.view.set_colours(t["screen_border"], "#9a9a9a")
+        self.act_night.blockSignals(True)
+        self.act_night.setChecked(name == "night")
+        self.act_night.blockSignals(False)
+        self.settings_store.setValue("theme", name)
+
+    def _restyle(self, widget) -> None:
+        widget.style().unpolish(widget)
+        widget.style().polish(widget)
+
+    # ------------------------------------------------------------------ import
+
+    def open_dialog(self) -> None:
+        start = self.settings_store.value("last_dir", str(Path.home()))
+        path, _ = QFileDialog.getOpenFileName(self, "Open animation or video", start, OPEN_FILTER)
+        if path:
+            self.open_file(path)
+
+    def dragEnterEvent(self, e) -> None:  # noqa: N802
+        urls = e.mimeData().urls() if e.mimeData().hasUrls() else []
+        if urls and urls[0].toLocalFile().lower().endswith(VIDEO_SUFFIXES):
+            e.acceptProposedAction()
+
+    def dropEvent(self, e) -> None:  # noqa: N802
+        urls = e.mimeData().urls()
+        if urls:
+            self.open_file(urls[0].toLocalFile())
+
+    def open_file(self, path: str) -> None:
+        self.settings_store.setValue("last_dir", str(Path(path).parent))
+        self.stop_play()
+        if self.synchronous:
+            try:
+                clip = video.load(path)
+            except video.ImportError_ as e:
+                self._error("Import failed", str(e))
+                return
+            self.set_clip(clip)
+            return
+        self._import_cancel = False
+        dlg = QProgressDialog(f"Reading {os.path.basename(path)} …", "Cancel", 0, 1000, self)
+        dlg.setWindowTitle("Import")
+        dlg.setWindowModality(Qt.WindowModality.WindowModal)
+        dlg.setMinimumDuration(300)
+        dlg.setValue(0)
+
+        def cancelled() -> bool:
+            return self._import_cancel
+
+        dlg.canceled.connect(lambda: setattr(self, "_import_cancel", True))
+        task = Task(video.load, path, cancel=cancelled, with_progress=True)
+
+        def done(clip):
+            dlg.reset()
+            self.set_clip(clip)
+
+        def failed(msg):
+            dlg.reset()
+            if msg:
+                self._error("Import failed", msg)
+
+        self.runner.start(task, done, failed, lambda p: dlg.setValue(int(p * 1000)))
+
+    def set_clip(self, clip: video.SourceClip) -> None:
+        self.clip = clip
+        self.result = None
+        self.frame_pos = 0
+        self._preview_cache = {}
+        self._updating = True
+        for sp in (self.start_spin, self.end_spin):
+            sp.setRange(0.0, round(clip.duration, 2))
+        self.start_spin.setValue(0.0)
+        self.end_spin.setValue(round(clip.duration, 2))
+        self._updating = False
+        src = f"{clip.name}  ·  {clip.width} × {clip.height}  ·  {GEOMETRY_TEXT[clip.geometry]}"
+        if clip.kind == "Video":
+            src += f"  ·  {clip.source_fps:.2f} fps"
+        if clip.truncated:
+            src += f"  ·  only the first {video.MAX_SECONDS // 60} minutes imported"
+        self.src_pane.info.setText(src)
+        self.src_pane.title.setText(f"SOURCE  ·  {clip.kind.upper()}  ·  {fmt_time(clip.duration)}")
+        self._set_clip_loaded(True)
+        self.recompute()
+        if clip.truncated:
+            self._info("Long video", f"Only the first {video.MAX_SECONDS // 60} minutes were imported.")
+
+    def _set_clip_loaded(self, loaded: bool) -> None:
+        for w in (self.play_btn, self.frame_slider, self.fps_spin, self.start_spin, self.end_spin,
+                  self.whole_btn, self.reset_btn, self.fit_btn, self.invert_cb, self.auto_cb,
+                  *self.image_sliders):
+            w.setEnabled(loaded)
+        self.s_threshold.setEnabled(loaded and not self.auto_cb.isChecked())
+        self.act_play.setEnabled(loaded)
+        self._update_export_state()
+
+    # ------------------------------------------------------------------ settings
+
+    def current_settings(self) -> project.Settings:
+        adj = Adjustments(
+            brightness=self.s_brightness.value(), contrast=self.s_contrast.value(),
+            gamma=round(self.s_gamma.value() / 100.0, 2), saturation=self.s_saturation.value(),
+            red=self.s_red.value(), green=self.s_green.value(), blue=self.s_blue.value(),
+            invert=self.invert_cb.isChecked(), threshold=self.s_threshold.value(),
+            auto_threshold=self.auto_cb.isChecked())
+        return project.Settings(fps=self.fps_spin.value(), start=self.start_spin.value(),
+                                end=self.end_spin.value(), adj=adj)
+
+    def apply_settings(self, s: project.Settings) -> None:
+        self._updating = True
+        self.fps_spin.setValue(s.fps)
+        self.start_spin.setValue(s.start)
+        self.end_spin.setValue(s.end)
+        a = s.adj
+        self.s_brightness.setValue(a.brightness)
+        self.s_contrast.setValue(a.contrast)
+        self.s_gamma.setValue(round(a.gamma * 100))
+        self.s_saturation.setValue(a.saturation)
+        self.s_red.setValue(a.red)
+        self.s_green.setValue(a.green)
+        self.s_blue.setValue(a.blue)
+        self.invert_cb.setChecked(a.invert)
+        self.auto_cb.setChecked(a.auto_threshold)
+        self.s_threshold.setValue(a.threshold)
+        self._updating = False
+        self._fps_warning()
+        self.recompute()
+
+    def _changed(self, *_args) -> None:
+        if self._updating or self.clip is None:
+            return
+        if self.synchronous:
+            self.recompute()
+        else:
+            self.recompute_timer.start()
+
+    def _fps_changed(self, *_args) -> None:
+        self._fps_warning()
+        if self.play_timer.isActive():
+            self.play_timer.setInterval(round(1000 / self.fps_spin.value()))
+        self._changed()
+
+    def _fps_warning(self) -> None:
+        self.fps_warning.setVisible(self.fps_spin.value() >= project.FPS_WARN)
+
+    def _auto_toggled(self, on: bool) -> None:
+        self.s_threshold.setEnabled(not on and self.clip is not None)
+        if not on and self.result is not None:
+            self._updating = True
+            self.s_threshold.setValue(self.result.threshold)     # start from the auto value
+            self._updating = False
+        self._changed()
+
+    def _use_whole_clip(self) -> None:
+        if self.clip is None:
+            return
+        self._updating = True
+        self.start_spin.setValue(0.0)
+        self.end_spin.setValue(round(self.clip.duration, 2))
+        self._updating = False
+        self._changed()
+
+    def _reset_image(self) -> None:
+        self._updating = True
+        for s in self.image_sliders:
+            s.reset()
+        self.invert_cb.setChecked(False)
+        self.auto_cb.setChecked(True)
+        self.s_threshold.reset()
+        self.s_threshold.setEnabled(False)
+        self._updating = False
+        self._changed()
+
+    # ------------------------------------------------------------------ conversion
+
+    def recompute(self) -> None:
+        if self.clip is None:
+            return
+        s = self.current_settings()
+        if s.end <= s.start:
+            self.result = None
+            self._show_result_state("The range is empty (End must be after Start).")
+            return
+        self._gen += 1
+        gen = self._gen
+        if self.synchronous:
+            self._result_ready(gen, project.convert(self.clip, s))
+            return
+        self.mem_state.setText("Calculating …")
+        task = Task(project.convert, self.clip, s)
+        self.runner.start(task, lambda r, g=gen: self._result_ready(g, r),
+                          lambda msg: self._error("Conversion failed", msg))
+
+    def _result_ready(self, gen: int, result: project.Result) -> None:
+        if gen != self._gen:
+            return                                   # an older calculation - ignore
+        self.result = result
+        n = result.frames
+        self.frame_slider.blockSignals(True)
+        self.frame_slider.setRange(0, max(0, n - 1))
+        self.frame_pos = min(self.frame_pos, max(0, n - 1))
+        self.frame_slider.setValue(self.frame_pos)
+        self.frame_slider.blockSignals(False)
+        if result.settings.adj.auto_threshold:
+            self.s_threshold.set_value_text(f"auto: {result.threshold}")
+        self._show_result_state()
+        self.show_frame()
+
+    def _show_result_state(self, problem: str = "") -> None:
+        r = self.result
+        if r is None:
+            self.mem_bar.setValue(0)
+            self.mem_bar.setFormat(f"0 / {packer.DATA_LIMIT:,} bytes")
+            self._set_mem_state("warn", problem or "No animation")
+            self.mem_info.setText("")
+            self._update_export_state()
+            return
+        size = r.size
+        pct = 100.0 * size / packer.DATA_LIMIT
+        self.mem_bar.setValue(min(size, packer.DATA_LIMIT))
+        self.mem_bar.setFormat(f"{size:,} / {packer.DATA_LIMIT:,} bytes  ({pct:.1f} %)")
+        if size > packer.DATA_LIMIT:
+            over = size - packer.DATA_LIMIT
+            self._set_mem_state("bad", f"✖ TOO LARGE by {over:,} bytes - use Fit to memory")
+        elif pct > 90:
+            self._set_mem_state("warn", "⚠ Almost full")
+        else:
+            self._set_mem_state("ok", "✔ Fits into the C64")
+        self.mem_info.setText(f"{r.frames:,} frames  ·  {fmt_time(r.duration)}  ·  "
+                              f"{r.settings.fps} fps")
+        self._update_export_state()
+
+    def _set_mem_state(self, state: str, text: str) -> None:
+        self.mem_state.setText(text)
+        for w in (self.mem_state, self.mem_bar):
+            w.setProperty("state", state)
+            self._restyle(w)
+
+    def _update_export_state(self) -> None:
+        r = self.result
+        ok = r is not None and r.frames > 0 and r.fits
+        self.export_btn.setEnabled(ok)
+        self.act_export.setEnabled(ok)
+        if r is not None and not r.fits:
+            tip = "The animation does not fit into the C64 memory. Use 'Fit to memory' first."
+        elif r is None:
+            tip = "Open an animation first."
+        else:
+            tip = "Save the data (.asm), the player (.asm) and the program (.prg)"
+        self.export_btn.setToolTip(tip)
+
+    # ------------------------------------------------------------------ fit to memory
+
+    def fit_to_memory(self, mode: str) -> None:
+        if self.clip is None or self._busy_fit:
+            return
+        s = self.current_settings()
+        if self.result is not None and self.result.fits:
+            self._info("Fit to memory", "The animation already fits into the C64 memory.")
+            return
+        fn = project.fit_by_shortening if mode == "shorten" else project.fit_by_lower_fps
+
+        def done(new):
+            self._busy_fit = False
+            QApplication.restoreOverrideCursor()
+            if new is None:
+                if mode == "shorten":
+                    msg = "Not even a single frame fits. Try other image settings."
+                else:
+                    msg = ("Even at 3 fps the animation is too large. "
+                           "Use 'Shorten the animation' or choose a shorter range.")
+                self._info("Fit to memory", msg)
+                return
+            self.apply_settings(new)
+            if mode == "shorten":
+                self.statusBar().showMessage(f"Shortened: End = {new.end:.2f} s", 6000)
+            else:
+                self.statusBar().showMessage(f"Frame rate lowered to {new.fps} fps", 6000)
+
+        if self.synchronous:
+            self._busy_fit = True
+            QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+            done(fn(self.clip, s))
+            return
+        self._busy_fit = True
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+
+        def failed(msg):
+            self._busy_fit = False
+            QApplication.restoreOverrideCursor()
+            self._error("Fit to memory failed", msg)
+
+        self.runner.start(Task(fn, self.clip, s), done, failed)
+
+    # ------------------------------------------------------------------ preview
+
+    def toggle_play(self) -> None:
+        if self.play_timer.isActive():
+            self.stop_play()
+        elif self.result is not None and self.result.frames > 1:
+            self.play_timer.start(round(1000 / self.fps_spin.value()))
+            self.play_btn.setText("❚❚  Pause")
+
+    def stop_play(self) -> None:
+        self.play_timer.stop()
+        self.play_btn.setText("▶  Play")
+
+    def _next_frame(self) -> None:
+        if self.result is None or self.result.frames == 0:
+            self.stop_play()
+            return
+        self.frame_pos = (self.frame_pos + 1) % self.result.frames
+        self.frame_slider.blockSignals(True)
+        self.frame_slider.setValue(self.frame_pos)
+        self.frame_slider.blockSignals(False)
+        self.show_frame()
+
+    def _slider_moved(self, v: int) -> None:
+        self.frame_pos = v
+        self.show_frame()
+
+    def _source_image(self, index: int):
+        img = self._preview_cache.get(index)
+        if img is None:
+            if len(self._preview_cache) > 200:
+                self._preview_cache.clear()
+            img = self.clip.preview_image(index)
+            self._preview_cache[index] = img
+        return img
+
+    def show_frame(self) -> None:
+        r = self.result
+        if r is None or r.frames == 0 or self.clip is None:
+            self.src_pane.view.set_image(None)
+            self.c64_pane.view.set_image(None)
+            return
+        i = min(self.frame_pos, r.frames - 1)
+        src_index = int(r.indices[i])
+        img = preview_adjusted(self._source_image(src_index), r.settings.adj)
+        self.src_pane.view.set_image(pil_to_qimage(img), smooth=self.clip.geometry != "native")
+        self.c64_pane.view.set_image(bits_to_qimage(r.bits[i]), smooth=False)
+        fps = r.settings.fps
+        t = i / fps
+        self.c64_pane.info.setText(f"Frame {i + 1:,} / {r.frames:,}  ·  threshold {r.threshold}"
+                                   f"{' (auto)' if r.settings.adj.auto_threshold else ''}")
+        self.time_label.setText(f"{fmt_time(t)} / {fmt_time(r.duration)}")
+        self.fps_label.setText(f"PREVIEW  {fps} FPS")
+
+    # ------------------------------------------------------------------ export
+
+    def export_dialog(self) -> None:
+        r = self.result
+        if r is None or r.frames == 0:
+            self._info("Export", "Open an animation first.")
+            return
+        if not r.fits:
+            self._warn("Too large for the C64",
+                       f"The animation needs {r.size:,} bytes, but only {packer.DATA_LIMIT:,} bytes "
+                       "of C64 memory are available.\n\nUse 'Fit to memory', a shorter range or a "
+                       "lower frame rate.")
+            return
+        start_dir = self.settings_store.value("export_dir", str(Path.home()))
+        default = Path(start_dir) / (exporter.safe_base_name(self.clip.name) + ".prg")
+        path, _ = QFileDialog.getSaveFileName(self, "Export: choose folder and name", str(default),
+                                              "C64 program (*.prg)")
+        if not path:
+            return
+        self.export_to(Path(path).parent, Path(path).stem)
+
+    def export_to(self, folder: Path, base: str):
+        r = self.result
+        try:
+            files = exporter.export(r.data, r.bits, r.settings.fps, folder, base,
+                                    title=self.clip.name if self.clip else base)
+        except (exporter.ExportError, OSError) as e:
+            self._error("Export failed", str(e))
+            return None
+        self.settings_store.setValue("export_dir", str(folder))
+        if not self.synchronous:
+            box = QMessageBox(self)
+            box.setWindowTitle("Export finished")
+            box.setIcon(QMessageBox.Icon.Information)
+            box.setText("Saved:\n\n" + "\n".join(f"• {p.name}" for p in files.all())
+                        + f"\n\nin {folder}\n\nThe .prg runs directly in VICE or on a C64 "
+                        "(LOAD\"" + files.prg.stem.upper() + "\",8 and RUN).")
+            open_btn = box.addButton("Open folder", QMessageBox.ButtonRole.ActionRole)
+            box.addButton(QMessageBox.StandardButton.Ok)
+            box.exec()
+            if box.clickedButton() is open_btn:
+                QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
+        return files
+
+    # ------------------------------------------------------------------ dialogs
+
+    def show_help(self) -> None:
+        HelpDialog(self.theme_name, self).exec()
+
+    def show_info(self) -> None:
+        InfoDialog(self.theme_name, self).exec()
+
+    def _error(self, title: str, msg: str) -> None:
+        if self.synchronous:
+            raise RuntimeError(f"{title}: {msg}")
+        QMessageBox.critical(self, title, msg)
+
+    def _warn(self, title: str, msg: str) -> None:
+        if not self.synchronous:
+            QMessageBox.warning(self, title, msg)
+
+    def _info(self, title: str, msg: str) -> None:
+        if not self.synchronous:
+            QMessageBox.information(self, title, msg)
+
+    def closeEvent(self, e) -> None:  # noqa: N802
+        self._import_cancel = True
+        self.stop_play()
+        self.settings_store.setValue("geometry", self.saveGeometry())
+        self.runner.wait(3000)
+        super().closeEvent(e)

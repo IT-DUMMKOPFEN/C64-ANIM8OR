@@ -1,0 +1,3 @@
+-r requirements.txt
+py65>=1.2
+pyinstaller>=6.6

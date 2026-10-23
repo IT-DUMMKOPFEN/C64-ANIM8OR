@@ -1,0 +1,82 @@
+# C64-ANIM8OR
+
+**Version 0.8a – Experimental tool.** Idea and packer by **IT-Dummkopfen**.
+
+C64-ANIM8OR turns GIF animations and videos into black-and-white PETSCII
+animations that play on a real Commodore 64 – flicker-free and in an endless
+loop. Every C64 text character becomes one "pixel", so the picture is
+40 × 25 cells.
+
+The data packer is an **in-house development**: a nibble-based run-length
+format with frame-to-frame commands, designed for this tool and unpacked by the
+C64 in real time.
+
+## Features
+
+- Import **GIF** animations and **videos** (MP4, MOV, WEBM, MKV, AVI …)
+- Every format is fitted to the C64 screen (4:3): the **centre 4:3 part** is used
+- Colour → black/white: brightness, contrast, gamma, saturation, red/green/blue,
+  invert, threshold by hand or **automatic**
+- **3–25 frames per second** (a warning appears from 12 fps), start/end range
+- **Side-by-side preview** of source and C64 result at the chosen frame rate
+- **C64 memory** display at the bottom with a warning, and **Fit to memory**
+- **Export**: the data (`NAME_data.asm`, ACME `!byte` lines), the fully
+  commented player (`NAME_player.asm`) and a ready-to-run **`NAME.prg`**
+  (black screen and border, endless loop)
+- **Day mode** and a **C64-blue night mode**
+- Complete **help page** (packer format, player script, step-by-step guide)
+
+## Download
+
+See [Releases](../../releases): Windows 10/11 (zip), macOS on Apple Silicon
+(dmg) and Linux (AppImage and tar.gz).
+
+- **macOS:** the app is not signed. Right-click it and choose *Open* the first
+  time, or allow it in *System Settings › Privacy & Security*.
+- **Linux:** `chmod +x C64-ANIM8OR-*.AppImage` and start it. If Qt complains
+  about the "xcb" plugin, install `libxcb-cursor0`.
+
+## Run from source
+
+```sh
+python -m pip install -r requirements.txt
+python -m anim8or
+```
+
+Python 3.10 or newer.
+
+## Using the result on the C64
+
+- **VICE:** drag `NAME.prg` into the emulator window (PAL model).
+- **Real C64:** copy `NAME.prg` to your floppy / SD2IEC / 1541 Ultimate and
+  type `LOAD"NAME",8` and `RUN`.
+- **Change the player:** edit `NAME_player.asm` and build it with
+  [ACME](https://sourceforge.net/projects/acme-crossass/):
+  `acme NAME_player.asm`.
+
+## Project layout
+
+| Path | Content |
+|---|---|
+| `anim8or/core/` | import, image processing, **packer**, decoder, PRG builder, export |
+| `anim8or/ui/` | the Qt user interface, help and info pages |
+| `anim8or/resources/player_template.asm` | the C64 player (ACME source, commented step by step) |
+| `anim8or/resources/player.bin` | the player assembled once (`tools/build_player.py`) |
+| `tests/` | unit tests, ACME comparison, 6502 emulator test, UI test |
+| `packaging/` | PyInstaller description, icons, AppImage files |
+| `.github/workflows/` | CI (tests) and builds for Windows, macOS and Linux |
+
+## Development
+
+```sh
+pip install -r requirements-dev.txt
+python -m unittest discover -s tests -v       # ACME and py65 enable more tests
+python tools/build_player.py                  # after changing player_template.asm
+```
+
+Builds for all systems are made by GitHub Actions (*Actions › Build*); a tag
+`v…` also publishes a release.
+
+## License
+
+MIT – see [LICENSE](LICENSE). Copyright © 2026 IT-Dummkopfen.

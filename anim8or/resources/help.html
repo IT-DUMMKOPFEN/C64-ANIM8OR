@@ -1,0 +1,405 @@
+<html><head><style>{{CSS}}</style></head><body>
+
+<h1>{{APP}} {{VERSION}} &ndash; Help</h1>
+<p class="badge">{{STATUS}} tool &middot; idea and packer by {{AUTHOR}}</p>
+
+<p>{{APP}} converts a GIF animation or a video into a black-and-white
+animation for the Commodore&nbsp;64. Every C64 text character (8&times;8
+pixels) becomes one &ldquo;pixel&rdquo; of the animation, so the picture is
+40&nbsp;&times;&nbsp;25 cells. The frames are packed with the {{APP}} packer
+and played by a small, flicker-free player program on the C64.</p>
+
+<h3>Contents</h3>
+<ol>
+<li><a href="#quick">Quick start: from a video to a running C64 program</a></li>
+<li><a href="#import">Importing GIFs and videos</a></li>
+<li><a href="#crop">How the picture is fitted to the C64 screen (4:3)</a></li>
+<li><a href="#fps">Frame rate and range</a></li>
+<li><a href="#image">Image settings</a></li>
+<li><a href="#bw">Black and white: the threshold</a></li>
+<li><a href="#preview">The preview</a></li>
+<li><a href="#memory">C64 memory and Fit to memory</a></li>
+<li><a href="#export">Export: the three files</a></li>
+<li><a href="#run">Running the animation on the C64 or in VICE</a></li>
+<li><a href="#packer">How the packer works (in detail)</a></li>
+<li><a href="#player">The ACME player script, step by step</a></li>
+<li><a href="#trouble">Troubleshooting and tips</a></li>
+<li><a href="#keys">Keyboard shortcuts</a></li>
+</ol>
+
+<!-- ================================================================== -->
+<h2><a name="quick"></a>1. Quick start</h2>
+<ol>
+<li><b>Open</b> a GIF or a video: <i>File &#9656; Open&hellip;</i> or drag the file
+into the window.</li>
+<li>Choose the <b>frames per second</b> (3&ndash;25; 5&ndash;8 works well) and, for
+long videos, the part you want with <b>Start</b> and <b>End</b>.</li>
+<li>Improve the picture with the <b>Image</b> settings. Leave
+<b>Automatic threshold</b> on to begin with.</li>
+<li>Watch the <b>preview</b>: source on the left, C64 result on the right. Press
+<b>Play</b> to see it at the real speed.</li>
+<li>Look at the <b>C64 memory</b> bar at the bottom. If it is red, use
+<b>Fit to memory</b>.</li>
+<li>Click <b>Export ASM + PRG&hellip;</b>, choose a folder and a name.</li>
+<li>Start the exported <b>.prg</b> in the VICE emulator or on a real C64
+(see <a href="#run">section 10</a>).</li>
+</ol>
+
+<!-- ================================================================== -->
+<h2><a name="import"></a>2. Importing GIFs and videos</h2>
+<p>Supported are <b>GIF animations</b> and <b>videos</b>: MP4 and every other
+format FFmpeg can read (MOV, M4V, WEBM, MKV, AVI&nbsp;&hellip;). Colour pictures
+are fine &ndash; {{APP}} converts them to black and white. Sound is ignored.</p>
+<ul>
+<li>GIF frame times are taken from the file. Frames with a delay below 20&nbsp;ms
+are shown for 100&nbsp;ms, like web browsers do.</li>
+<li>For videos faster than 25 frames per second, only the frames that are
+visible at a multiple of 1/25&nbsp;s are kept &ndash; that is all the converter
+needs, and it saves memory on your computer.</li>
+<li>At most the first 10 minutes of a video are imported. Choose the part you
+want with Start and End.</li>
+</ul>
+
+<!-- ================================================================== -->
+<h2><a name="crop"></a>3. How the picture is fitted to the C64 screen (4:3)</h2>
+<p>The C64 screen has 40&nbsp;&times;&nbsp;25 characters, shown on a TV in the
+proportions <b>4:3</b>. A source picture is fitted like this:</p>
+<table>
+<tr><th>Source</th><th>What happens</th></tr>
+<tr><td>Any other size (e.g. 16:9 video)</td><td>The <b>centre 4:3 part</b> is
+cut out and reduced to 40&nbsp;&times;&nbsp;25 cells. Each cell gets the average
+colour of its area.</td></tr>
+<tr><td>Up to 40&nbsp;&times;&nbsp;25 pixels</td><td>Treated as pixel art made for
+the C64 screen: one pixel = one cell, centred, the rest stays black.</td></tr>
+<tr><td>Exact multiples of 40&nbsp;&times;&nbsp;25 (80&times;50, 160&times;100,
+320&times;200 &hellip;)</td><td>Already C64-shaped: reduced to
+40&nbsp;&times;&nbsp;25 without cutting.</td></tr>
+</table>
+<p>Example: a 16:9 video of 1920&times;1080 pixels. The centre 4:3 part is
+1440&times;1080 pixels (240 pixels are cut off on the left and on the right).
+It is reduced to 40&times;25 cells, so each cell covers 36&times;43.2 pixels.</p>
+<p>A 4:3 source (640&times;480, 1024&times;768 &hellip;) is used completely. A
+portrait video (9:16) loses its top and bottom instead.</p>
+
+<!-- ================================================================== -->
+<h2><a name="fps"></a>4. Frame rate and range</h2>
+<p><b>Frames per second</b> (3&ndash;25) is the speed of the animation on the C64.
+For every frame time <i>t</i> = Start + <i>k</i>/fps the source frame that is
+visible at <i>t</i> is used, so the animation runs at the same speed as the
+source.</p>
+<p class="note">&#9888; From 12 frames per second on, {{APP}} shows a warning.
+The player decodes every frame while the previous one is shown. Frames with
+lots of detail (many small runs, few repeated rows) can take longer than
+1/12&nbsp;s to decode; the player then simply shows the previous frame a little
+longer, so the animation becomes slower than chosen. Typical videos play fine
+up to about 20&ndash;25 fps; a full checkerboard pattern manages only about
+12&nbsp;fps.</p>
+<p>A higher frame rate also needs more memory: twice the fps means about twice
+the data.</p>
+<p><b>Start</b> and <b>End</b> select the part of the source (in seconds).
+<b>Use the whole clip</b> resets them.</p>
+<p>The C64 runs at 50 video frames per second (PAL). The player shows a new
+animation frame every 50/fps video frames on average; for 6&nbsp;fps that is
+alternately every 8th and 9th video frame. This version supports <b>PAL
+only</b>.</p>
+
+<!-- ================================================================== -->
+<h2><a name="image"></a>5. Image settings</h2>
+<p>The settings are applied to every frame in this order. The source preview
+shows the result in colour, the C64 preview in black and white.</p>
+<table>
+<tr><th>Setting</th><th>Range</th><th>Effect</th></tr>
+<tr><td>Red / Green / Blue</td><td>0&ndash;200&nbsp;%</td><td>Strength of each colour
+channel. Like a colour filter in black-and-white photography: more red makes red
+areas (skin, sunsets) brighter, less blue makes the sky darker.</td></tr>
+<tr><td>Saturation</td><td>0&ndash;200&nbsp;%</td><td>Colour strength. Changes how
+strongly the colour channels affect the brightness.</td></tr>
+<tr><td>Brightness</td><td>&minus;100&ndash;+100</td><td>Makes everything brighter or
+darker.</td></tr>
+<tr><td>Contrast</td><td>&minus;100&ndash;+100</td><td>Spreads (or compresses) the
+brightness values around the middle.</td></tr>
+<tr><td>Gamma</td><td>0.20&ndash;3.00</td><td>Above 1 brightens the mid tones, below 1
+darkens them; black and white stay as they are.</td></tr>
+<tr><td>Invert</td><td>on/off</td><td>Swaps black and white.</td></tr>
+</table>
+<p>Then the brightness of every cell is calculated
+(0.299&nbsp;R + 0.587&nbsp;G + 0.114&nbsp;B) and compared with the threshold.</p>
+<p><b>Reset image settings</b> sets everything back to neutral.</p>
+
+<!-- ================================================================== -->
+<h2><a name="bw"></a>6. Black and white: the threshold</h2>
+<p>A cell becomes <b>white</b> if its brightness is at least the threshold
+(1&ndash;255), otherwise <b>black</b>. There is no dithering on purpose: clean
+areas look better in 40&times;25 cells and need far less memory.</p>
+<p><b>Automatic threshold</b> (recommended) uses Otsu's method: it looks at the
+brightness of all cells of all frames in the range and picks the threshold
+that separates dark and bright areas best. It is the same for all frames, so
+nothing flickers. The value found is shown next to the slider. Switch it off
+to set the threshold by hand; the slider then starts at the automatic
+value.</p>
+<p>Tips: a subject that is lost in the background often appears with a little
+<b>Contrast</b>; a dark video becomes readable with <b>Gamma</b> above 1;
+<b>Invert</b> helps when the important parts are dark.</p>
+
+<!-- ================================================================== -->
+<h2><a name="preview"></a>7. The preview</h2>
+<p>Left: the source (the 4:3 part that is used, with the colour settings).
+Right: the C64 result exactly as the C64 will show it, with the frame number
+and the threshold. Both are shown side by side for the same moment.</p>
+<p><b>Play</b> (or <b>Space</b>) plays the animation at the chosen frame rate;
+the frame rate is shown next to the timeline. Drag the timeline to look at
+single frames. Every change of a setting updates the preview and the memory
+display.</p>
+
+<!-- ================================================================== -->
+<h2><a name="memory"></a>8. C64 memory and Fit to memory</h2>
+<p>The player keeps the animation in the C64 memory from $1000 to $CFFF:
+<b>{{LIMIT}} bytes</b>. The bar at the bottom of the window shows how much the
+current animation needs:</p>
+<table>
+<tr><td style="color:#2e8b57"><b>green</b></td><td>fits</td></tr>
+<tr><td style="color:#c77700"><b>yellow</b></td><td>more than 90&nbsp;% used &ndash; still fits</td></tr>
+<tr><td style="color:#c62828"><b>red</b></td><td><b>too large</b> &ndash; it does not fit;
+export is disabled until it does</td></tr>
+</table>
+<p>What needs memory: the number of frames, and how much changes from frame to
+frame. Still parts, large black or white areas and repeated rows cost almost
+nothing; noisy, detailed pictures cost a lot. A higher threshold or a little
+contrast often removes noise and saves memory.</p>
+<p><b>Fit to memory</b> makes a too large animation fit:</p>
+<ul>
+<li><b>Shorten the animation</b> keeps the frame rate and moves <i>End</i> to the
+last frame that still fits.</li>
+<li><b>Lower the frame rate</b> keeps the range and picks the highest frame rate
+(down to 3&nbsp;fps) that fits.</li>
+</ul>
+
+<!-- ================================================================== -->
+<h2><a name="export"></a>9. Export: the three files</h2>
+<p><b>Export ASM + PRG&hellip;</b> asks for a folder and a name, for example
+<code>intro</code>, and writes:</p>
+<table>
+<tr><th>File</th><th>Content</th></tr>
+<tr><td><code>intro.prg</code></td><td>The finished C64 program: player and data.
+It plays the animation endlessly on a black screen with a black border.</td></tr>
+<tr><td><code>intro_data.asm</code></td><td>The packed animation as ACME source:
+<code>!byte</code> lines with at most 20 values each, plus a short comment
+header.</td></tr>
+<tr><td><code>intro_player.asm</code></td><td>The player as fully commented ACME
+source. It includes <code>intro_data.asm</code> and builds
+<code>intro.prg</code>.</td></tr>
+</table>
+<p>The .prg is exactly what ACME makes from the two .asm files, byte for byte.
+You only need ACME if you want to change the player:</p>
+<pre>acme intro_player.asm          -&gt;  intro.prg</pre>
+<p>Before writing, {{APP}} unpacks the data again and checks that it gives
+exactly the frames of the preview.</p>
+<p>Layout of the .prg in the C64 memory:</p>
+<pre>$0801-$080C   BASIC line  "2026 SYS2061"
+$080D-$0A6E   player code, tables, variables
+$0A6F-$0FFF   zero bytes (screen B is at $0C00 while playing)
+$1000-...     the packed animation data</pre>
+
+<!-- ================================================================== -->
+<h2><a name="run"></a>10. Running the animation on the C64 or in VICE</h2>
+<h3>VICE emulator</h3>
+<p>Drag the .prg into the VICE window, or start it with <code>x64sc intro.prg</code>.
+Use the PAL C64 model (default).</p>
+<h3>Real C64</h3>
+<p>Copy the .prg to your C64 storage (floppy, SD2IEC, 1541 Ultimate, Kung Fu
+Flash &hellip;) and type:</p>
+<pre>LOAD"INTRO",8
+RUN</pre>
+<p>The animation loops forever. The keyboard is not read; switch off or reset
+the C64 to stop it.</p>
+
+<!-- ================================================================== -->
+<h2><a name="packer"></a>11. How the packer works (in detail)</h2>
+<p>The packer is an in-house development by {{AUTHOR}}. It was designed for
+exactly this job: very small black-and-white frames that the C64 can unpack in
+real time.</p>
+
+<h3>11.1 Rows and runs</h3>
+<p>Each frame is 25 rows of 40 cells. A row is stored as <b>run lengths</b>:
+how many cells of the same colour follow each other. The colours are
+<b>not</b> stored: with two colours they always alternate. Every row starts
+with a <b>black</b> run; a row that starts white begins with a black run of
+length 0. The decoder knows that a row is complete when its runs add up to
+40.</p>
+<pre>row:   ..###.####..........######..............   (. black, # white)
+runs:  B2  W3  B1  W4  B10  W6  B14
+stored: 2, 3, 1, 4, 10, 6, 14</pre>
+
+<h3>11.2 Nibbles</h3>
+<p>The data is a stream of <b>nibbles</b> (4-bit values 0&ndash;15, written as hex
+digits 0&ndash;F). Two nibbles share one byte, the <b>high nibble first</b>:
+the byte $3A holds the nibbles 3 and A. Rows and frames do not start at byte
+boundaries; the stream simply continues.</p>
+
+<h3>11.3 The run tables</h3>
+<p>Most runs are short (in typical videos 85&nbsp;% are 1&ndash;14 cells), so a short
+run needs only one nibble. E and F announce a longer run whose length is in the
+next nibble.</p>
+<table>
+<tr><th colspan="2">First run of a row (black, 0&ndash;40)</th><th colspan="2">Further runs (colour alternates, 1&ndash;40)</th></tr>
+<tr><td><code>0..D</code></td><td>length 0&ndash;13</td><td><code>0..D</code></td><td>length 1&ndash;14 (value + 1)</td></tr>
+<tr><td><code>E,a</code></td><td>length 14 + a (14&ndash;29)</td><td><code>E,a</code></td><td>length 15 + a (15&ndash;30)</td></tr>
+<tr><td><code>F,a</code></td><td>length 30 + a (30&ndash;40)</td><td><code>F,a</code></td><td>length 31 + a (31&ndash;40)</td></tr>
+</table>
+
+<h3>11.4 Commands</h3>
+<p>At the start of a row, <code>F</code> followed by <code>B</code>&ndash;<code>F</code> is a
+command instead of a run (a first run is at most 40 = <code>F,A</code>):</p>
+<table>
+<tr><th>Nibbles</th><th>Name</th><th>Meaning</th><th>Size</th></tr>
+<tr><td><code>F,B,n</code></td><td>SAME</td><td>the next n+1 rows (1&ndash;16) are the same as in the previous frame</td><td>1.5 bytes</td></tr>
+<tr><td><code>F,C,h,l</code></td><td>COPY</td><td>this row is row h&times;16+l (0&ndash;24) of the previous frame</td><td>2 bytes</td></tr>
+<tr><td><code>F,D,n</code></td><td>REPEAT</td><td>the row above, n+1 more times (1&ndash;16)</td><td>1.5 bytes</td></tr>
+<tr><td><code>F,E,h,l</code></td><td>HOLD</td><td>show the previous frame x = h&times;16+l more frame times (1&ndash;255)</td><td>2 bytes</td></tr>
+<tr><td><code>F,E,0,0</code></td><td>LOOP</td><td>end of the data: start again with the first frame</td><td>2 bytes</td></tr>
+<tr><td><code>F,F</code></td><td>END</td><td>end of the frame</td><td>1 byte</td></tr>
+</table>
+<p>Identical frames are not stored again: they become one HOLD. The first frame
+never uses SAME or COPY, so the animation can start over at any time.</p>
+
+<h3>11.5 Example rows, nibble by nibble</h3>
+<pre>Completely black row:   B40            -&gt; first run 40 = 30+10 -&gt; F,A
+                                          bytes: $FA                     (1 byte)
+
+Completely white row:   B0 W40         -&gt; 0 | 40 = 31+9 -&gt; F,9
+                                          nibbles 0 F 9                  (1.5 bytes)
+
+White block:            B15 W10 B15    -&gt; 15 = 14+1 -&gt; E,1 | 10-1 = 9 | 15 = 15+0 -&gt; E,0
+                                          nibbles E 1 9 E 0              (2.5 bytes)
+
+Edge of a shape:        B2 W3 B1 W4 B10 W6 B14
+                                       -&gt; 2 | 2 | 0 | 3 | 9 | 5 | D
+                                          nibbles 2 2 0 3 9 5 D          (3.5 bytes)
+                                          bytes  $22 $03 $95 $D?  (? = next row)</pre>
+<p>Packing two nibbles into a byte: the first is the high nibble,
+byte = first&nbsp;&times;&nbsp;16 + second. Example: E and 1 give
+%1110&nbsp;0001 = $E1. Unpacking: the high nibble is the byte shifted right 4
+times, the low nibble is the byte AND $0F.</p>
+
+<h3>11.6 A complete small animation</h3>
+<p>Four frames: a white 10&times;5 block (rows 10&ndash;14) on black, then the same
+block one cell to the right, shown for three frames.</p>
+<pre>!byte $fa,$fd,$8e,$19,$e0,$fd,$3f,$af,$d8,$ff,$fb,$9e,$29,$df,$d3,$fb,$9f,$ff,$e0,$2f
+!byte $e0,$00
+
+Frame 1   F,A        row 0: B40
+          F,D,8      REPEAT 9: rows 1-9
+          E,1 9 E,0  row 10: B15 W10 B15
+          F,D,3      REPEAT 4: rows 11-14
+          F,A        row 15: B40
+          F,D,8      REPEAT 9: rows 16-24
+          F,F        END
+Frame 2   F,B,9      SAME 10: rows 0-9 as in frame 1
+          E,2 9 D    row 10: B16 W10 B14
+          F,D,3      REPEAT 4: rows 11-14
+          F,B,9      SAME 10: rows 15-24
+          F,F        END
+Frames 3-4 F,E,0,2   HOLD 2: show frame 2 two more times
+          F,E,0,0    LOOP
+          0          padding to a whole byte</pre>
+<p>22 bytes for 4&times;1000 cells.</p>
+
+<h3>11.7 How the packer decides</h3>
+<p>For every frame the packer finds the <b>cheapest</b> description of the 25 rows
+with dynamic programming: going from row 24 back to row 0 it tries, for every
+row, runs, REPEAT, SAME and COPY with all possible lengths, and keeps the
+choice that makes the rest of the frame smallest. On equal size it prefers
+runs, then REPEAT, SAME, COPY.</p>
+<table>
+<tr><th>Option</th><th>Cost</th><th>Used for</th></tr>
+<tr><td>runs</td><td>1&ndash;2 nibbles per run</td><td>everything new</td></tr>
+<tr><td>REPEAT</td><td>3 nibbles for up to 16 rows</td><td>rows equal to the row above (large areas)</td></tr>
+<tr><td>SAME</td><td>3 nibbles for up to 16 rows</td><td>rows that did not change</td></tr>
+<tr><td>COPY</td><td>4 nibbles per row</td><td>rows that moved up or down</td></tr>
+<tr><td>HOLD</td><td>4 nibbles for up to 255 frames</td><td>still pictures</td></tr>
+</table>
+<p>Result for a 3:39 minute test video at 5&nbsp;fps (1,096 frames): 48,500
+bytes. Stored as plain screens it would need 1,096,000 bytes.</p>
+
+<!-- ================================================================== -->
+<h2><a name="player"></a>12. The ACME player script, step by step</h2>
+<p>The exported <code>*_player.asm</code> is written as a tutorial: it is divided
+into STEP&nbsp;0 to STEP&nbsp;9 in the order the program runs, and every group of
+instructions is commented.</p>
+
+<h3>Three ideas</h3>
+<ul>
+<li><b>Double buffering:</b> two text screens, A at $0400 and B at $0C00. The
+next frame is always drawn into the hidden one. When it is complete, the raster
+interrupt in the lower border (raster line 251) switches the VIC-II to it with one
+write to $D018 &ndash; between two pictures. No flicker, no half-drawn frames.</li>
+<li><b>The previous frame is free:</b> while the next frame is drawn, the visible
+screen shows the previous one. SAME and COPY copy from there.</li>
+<li><b>Exact timing:</b> the interrupt runs 50 times per second and adds FPS to
+a counter; when it reaches 50, the next frame is due and 50 is subtracted.</li>
+</ul>
+
+<h3>The steps</h3>
+<table>
+<tr><th>Step</th><th>What it does</th></tr>
+<tr><td>STEP 0</td><td>Settings you can change (see below). ACME checks them.</td></tr>
+<tr><td>STEP 1</td><td>Constants: screens, $D018 values, screen codes $20 (black) and $A0 (white), command numbers, zero-page pointers.</td></tr>
+<tr><td>STEP 2</td><td>The BASIC line <code>2026 SYS2061</code>, so the program starts with RUN.</td></tr>
+<tr><td>STEP 3</td><td>Initialisation: BASIC ROM off ($01 = $36) for more RAM, CIA interrupts off, black border and background, both screens cleared, colour RAM white, raster interrupt at line 251.</td></tr>
+<tr><td>STEP 4</td><td>Main loop: wait until the hidden screen is free, decode the next frame into it, report &ldquo;ready&rdquo;.</td></tr>
+<tr><td>STEP 5</td><td>The decoder: row start, first run, further runs, and every command (SAME, REPEAT, COPY, HOLD, LOOP, END).</td></tr>
+<tr><td>STEP 6</td><td>Helpers: <code>getnib</code> (next nibble), <code>getbyte</code>, <code>fill</code> (draw a run), <code>copyrow</code>, <code>nextrow</code>.</td></tr>
+<tr><td>STEP 7</td><td>Raster interrupt: timing counter, HOLD, screen switch.</td></tr>
+<tr><td>STEP 8</td><td>Tables and variables.</td></tr>
+<tr><td>STEP 9</td><td>The data: <code>!source "*_data.asm"</code> at $1000, with a size check.</td></tr>
+</table>
+
+<h3>Settings in STEP 0</h3>
+<table>
+<tr><th>Setting</th><th>Default</th><th>Meaning</th></tr>
+<tr><td><code>FPS</code></td><td>as exported</td><td>frames per second; must match the data</td></tr>
+<tr><td><code>VSYNC_HZ</code></td><td>50</td><td>PAL. (60 = NTSC, not tested in this version)</td></tr>
+<tr><td><code>COL_BLACK</code></td><td>0</td><td>C64 colour of black cells, border and background</td></tr>
+<tr><td><code>COL_WHITE</code></td><td>1</td><td>C64 colour of white cells (e.g. 14 = light blue)</td></tr>
+<tr><td><code>ZP</code></td><td>$02</td><td>first of 6 zero-page bytes used by the player</td></tr>
+<tr><td><code>DATA_START</code></td><td>$1000</td><td>where the data begins</td></tr>
+</table>
+
+<h3>Memory map while playing</h3>
+<pre>$02-$07       pointers prev, src, dst
+$0400-$07E7   screen A
+$0801-$0A6E   BASIC line and player
+$0C00-$0FE7   screen B
+$1000-$CFFF   animation data (max. {{LIMIT}} bytes)
+$D800-$DBE7   colour RAM (white)</pre>
+
+<h3>Building it yourself</h3>
+<pre>acme intro_player.asm</pre>
+<p>ACME (0.96.4 or 0.97) stops with a clear message if something does not fit,
+e.g. &ldquo;animation data too large&rdquo;.</p>
+
+<!-- ================================================================== -->
+<h2><a name="trouble"></a>13. Troubleshooting and tips</h2>
+<table>
+<tr><th>Problem</th><th>Solution</th></tr>
+<tr><td>The memory bar is red</td><td>Use <b>Fit to memory</b>, choose a shorter range, a lower frame rate, or reduce noise (contrast, threshold).</td></tr>
+<tr><td>The picture is almost all black or all white</td><td>Switch on Automatic threshold, or change Brightness / Gamma.</td></tr>
+<tr><td>The subject disappears in the background</td><td>Raise Contrast, try the Red / Green / Blue channels, or Invert.</td></tr>
+<tr><td>Flickering noise in dark areas</td><td>Lower the Brightness a little or raise the threshold; it also saves memory.</td></tr>
+<tr><td>Plays slower than chosen on the C64</td><td>Too much detail for the frame rate: choose a lower frame rate (see the warning from 12&nbsp;fps).</td></tr>
+<tr><td>A video cannot be opened</td><td>The file may be damaged or use an unusual codec. Convert it to MP4 (H.264) and try again.</td></tr>
+<tr><td>macOS says the app cannot be checked</td><td>The app is not signed. Right-click it and choose <i>Open</i>, or allow it in <i>System Settings &#9656; Privacy &amp; Security</i>.</td></tr>
+</table>
+
+<!-- ================================================================== -->
+<h2><a name="keys"></a>14. Keyboard shortcuts</h2>
+<table>
+<tr><td>Ctrl+O / &#8984;O</td><td>Open</td></tr>
+<tr><td>Ctrl+E / &#8984;E</td><td>Export</td></tr>
+<tr><td>Space</td><td>Play / pause</td></tr>
+<tr><td>Ctrl+T / &#8984;T</td><td>Day / night mode</td></tr>
+<tr><td>F1</td><td>Help</td></tr>
+</table>
+
+<p class="muted">{{APP}} {{VERSION}} &middot; {{STATUS}} tool &middot; idea and packer by {{AUTHOR}} &middot; MIT License</p>
+</body></html>

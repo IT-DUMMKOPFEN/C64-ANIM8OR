@@ -1,0 +1,54 @@
+# PyInstaller build description for C64-ANIM8OR
+#   pyinstaller packaging/c64-anim8or.spec --noconfirm
+# Produces dist/C64-ANIM8OR/ (Windows, Linux) or dist/C64-ANIM8OR.app (macOS).
+
+import sys
+from pathlib import Path
+
+ROOT = Path(SPECPATH).resolve().parent
+sys.path.insert(0, str(ROOT))
+from anim8or import APP_NAME, VERSION  # noqa: E402
+
+is_mac = sys.platform == "darwin"
+is_win = sys.platform.startswith("win")
+
+a = Analysis(
+    [str(ROOT / "anim8or" / "__main__.py")],
+    pathex=[str(ROOT)],
+    datas=[(str(ROOT / "anim8or" / "resources"), "anim8or/resources")],
+    hiddenimports=["av", "av.video", "av.container"],
+    excludes=["tkinter", "PySide6.QtNetwork", "PySide6.QtQml",
+              "PySide6.QtQuick", "PySide6.QtSql", "PySide6.QtTest", "PySide6.QtXml"],
+    noarchive=False,
+)
+pyz = PYZ(a.pure)
+
+exe = EXE(
+    pyz,
+    a.scripts,
+    [],
+    exclude_binaries=True,
+    name=APP_NAME,
+    console=False,
+    icon=str(ROOT / "packaging" / ("icon.icns" if is_mac else "icon.ico")),
+    target_arch=None,
+)
+
+coll = COLLECT(exe, a.binaries, a.datas, strip=False, upx=False, name=APP_NAME)
+
+if is_mac:
+    app = BUNDLE(
+        coll,
+        name=f"{APP_NAME}.app",
+        icon=str(ROOT / "packaging" / "icon.icns"),
+        bundle_identifier="de.it-dummkopfen.c64-anim8or",
+        info_plist={
+            "CFBundleName": APP_NAME,
+            "CFBundleDisplayName": APP_NAME,
+            "CFBundleShortVersionString": VERSION,
+            "CFBundleVersion": VERSION,
+            "NSHighResolutionCapable": True,
+            "LSMinimumSystemVersion": "11.0",
+            "NSHumanReadableCopyright": "Copyright 2026 IT-Dummkopfen, MIT License",
+        },
+    )

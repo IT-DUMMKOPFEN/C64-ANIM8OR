@@ -1,0 +1,88 @@
+"""Self test of a built app:  C64-ANIM8OR --self-test [video.mp4]
+
+Used by the build pipeline to check that the packaged program contains
+everything: Qt, image processing, the packer, the player and (with a video
+argument) the FFmpeg video import. Exit code 0 = OK.
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+import tempfile
+from pathlib import Path
+
+import numpy as np
+from PIL import Image
+
+
+def log(msg: str) -> None:
+    """Print, and also append to $SELFTEST_LOG (windowed apps have no console)."""
+    print(msg)
+    path = os.environ.get("SELFTEST_LOG")
+    if path:
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(msg + "\n")
+
+
+def _demo_gif(path: Path) -> None:
+    pal = [0, 0, 0, 255, 255, 255] + [0] * (254 * 3)
+    frames = []
+    for x in range(0, 30, 3):
+        a = np.zeros((25, 40), np.uint8)
+        a[8:17, x:x + 10] = 1
+        im = Image.fromarray(a, "P")
+        im.putpalette(pal)
+        frames.append(im)
+    frames[0].save(path, save_all=True, append_images=frames[1:], duration=150, loop=0)
+
+
+def run(argv: list[str]) -> int:
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+
+    from .core import decoder, packer
+    from .ui.dialogs import HelpDialog, InfoDialog
+    from .ui.main_window import MainWindow
+
+    app = QApplication.instance() or QApplication(argv[:1])
+    win = MainWindow(synchronous=True)
+    win.show()
+    with tempfile.TemporaryDirectory() as d:
+        gif = Path(d) / "selftest.gif"
+        _demo_gif(gif)
+        win.open_file(str(gif))
+        assert win.result is not None and win.result.frames > 0, "GIF import failed"
+        files = win.export_to(Path(d) / "out", "selftest")
+        assert files is not None, "export failed"
+        prg = files.prg.read_bytes()
+        assert prg[:2] == b"\x01\x08"
+        data = prg[2 + 0x1000 - 0x0801:]
+        frames = decoder.expand(decoder.decode(data))
+        assert frames == [f.tobytes() for f in win.result.bits], "PRG data check failed"
+        log(f"GIF -> PRG ok: {win.result.frames} frames, {len(data)} bytes")
+        videos = [a for a in argv[1:] if not a.startswith("-")]
+        for v in videos:
+            win.open_file(v)
+            assert win.result is not None and win.result.frames > 0, f"video import failed: {v}"
+            assert win.result.size <= packer.DATA_LIMIT
+            log(f"video ok: {Path(v).name}, {win.clip.width}x{win.clip.height}, "
+                  f"{win.result.frames} frames")
+    for name in ("day", "night"):
+        win.apply_theme(name)
+        HelpDialog(name).close()
+        InfoDialog(name).close()
+    win.close()
+    app.processEvents()
+    log("SELF TEST PASSED")
+    return 0
+
+
+def main() -> int:
+    try:
+        return run(sys.argv)
+    except Exception as e:  # noqa: BLE001
+        import traceback
+        log(traceback.format_exc())
+        log(f"SELF TEST FAILED: {e}")
+        return 1

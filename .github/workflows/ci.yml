@@ -1,0 +1,46 @@
+name: CI
+
+# Every push to main: unit tests, ACME check, 6502 emulator test, UI test with screenshots.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: System packages (ACME assembler, Qt runtime libraries, fonts)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y acme libegl1 libgl1 libxkbcommon0 libfontconfig1 \
+            libdbus-1-3 fonts-dejavu-core
+          acme --version | head -1
+
+      - name: Python packages
+        run: pip install -r requirements-dev.txt
+
+      - name: Prebuilt player matches the ACME source
+        run: python tools/build_player.py --check
+
+      - name: Tests
+        env:
+          QT_QPA_PLATFORM: offscreen
+          SCREENSHOT_DIR: screenshots
+        run: python -m unittest discover -s tests -v
+
+      - name: Upload UI screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: screenshots
+          path: screenshots
+          if-no-files-found: ignore
