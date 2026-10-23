@@ -12,6 +12,8 @@ cp "$ROOT/packaging/appimage/AppRun" "$APPDIR/AppRun"
 chmod +x "$APPDIR/AppRun"
 cp "$ROOT/packaging/appimage/c64-anim8or.desktop" "$APPDIR/"
 cp "$ROOT/packaging/icon_256.png" "$APPDIR/c64-anim8or.png"
+mkdir -p "$APPDIR/usr/share/doc/c64-anim8or"
+cp -R "$ROOT/LICENSE" "$ROOT/README.md" "$ROOT/licenses" "$APPDIR/usr/share/doc/c64-anim8or/"
 TOOL="$ROOT/build/appimagetool-x86_64.AppImage"
 if [ ! -x "$TOOL" ]; then
   curl -sSL -o "$TOOL" \

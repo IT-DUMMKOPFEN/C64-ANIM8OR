@@ -107,6 +107,7 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force release | Out-Null
           Copy-Item README.md, LICENSE dist\C64-ANIM8OR\
+          Copy-Item -Recurse licenses dist\C64-ANIM8OR\licenses
           Compress-Archive -Path dist\C64-ANIM8OR -DestinationPath "release\C64-ANIM8OR-$env:VERSION-windows-x64.zip"
 
       # ---------------------------------------------------------------- macOS
@@ -130,7 +131,7 @@ jobs:
           mkdir -p release dmg
           cp -R dist/C64-ANIM8OR.app dmg/
           ln -s /Applications dmg/Applications
-          cp README.md LICENSE dmg/
+          cp -R README.md LICENSE licenses dmg/
           hdiutil create -volname "C64-ANIM8OR $VERSION" -srcfolder dmg -ov -format UDZO \
             "release/C64-ANIM8OR-$VERSION-macos-arm64.dmg"
 
@@ -139,7 +140,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sh packaging/build_appimage.sh "$VERSION"
-          cp README.md LICENSE dist/C64-ANIM8OR/
+          cp -R README.md LICENSE licenses dist/C64-ANIM8OR/
           tar -czf "release/C64-ANIM8OR-$VERSION-linux-x86_64.tar.gz" -C dist C64-ANIM8OR
       - name: Self test (Linux AppImage)
         if: runner.os == 'Linux'

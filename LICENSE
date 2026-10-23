@@ -39,4 +39,5 @@ Because x264 and x265 are licensed under the GNU General Public License, the
 downloads as a whole are distributed under the terms of the GNU GPL version 3.
 C64-ANIM8OR only decodes video and does not use these encoders itself. The
 source code of all these components is available at the addresses above; the
-exact FFmpeg build is described in the pyav-ffmpeg project.
+exact FFmpeg build is described in the pyav-ffmpeg project. The licence texts
+are in the folder "licenses" (GPL-3.0, GPL-2.0, LGPL-3.0).

@@ -15,7 +15,9 @@ is_win = sys.platform.startswith("win")
 a = Analysis(
     [str(ROOT / "anim8or" / "__main__.py")],
     pathex=[str(ROOT)],
-    datas=[(str(ROOT / "anim8or" / "resources"), "anim8or/resources")],
+    datas=[(str(ROOT / "anim8or" / "resources"), "anim8or/resources"),
+           (str(ROOT / "licenses"), "licenses"),
+           (str(ROOT / "LICENSE"), ".")],
     hiddenimports=["av", "av.video", "av.container"],
     excludes=["tkinter", "PySide6.QtNetwork", "PySide6.QtQml",
               "PySide6.QtQuick", "PySide6.QtSql", "PySide6.QtTest", "PySide6.QtXml"],

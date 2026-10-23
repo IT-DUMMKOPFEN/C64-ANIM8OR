@@ -1,8 +1,8 @@
 name: CI
 
 # Every push to main: unit tests, ACME check, 6502 emulator test, UI test with screenshots.
-# Test failures are shown as annotations. The screenshots and the full test log are
-# stored on the helper branch "ci-results" (overwritten by every run).
+# Test failures are shown as annotations. When started by hand, the screenshots and the
+# full test log are stored on the helper branch "ci-results".
 on:
   push:
     branches: [main]
@@ -51,7 +51,7 @@ jobs:
           exit $status
 
       - name: Store screenshots and test log on branch ci-results
-        if: always() && github.event_name != 'pull_request'
+        if: always() && github.event_name == 'workflow_dispatch'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
