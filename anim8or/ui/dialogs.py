@@ -73,9 +73,12 @@ class InfoDialog(QDialog):
             logo.setPixmap(pm.scaled(96, 96, Qt.AspectRatioMode.KeepAspectRatio,
                                      Qt.TransformationMode.SmoothTransformation))
         top.addWidget(logo)
+        badge = theme.THEMES[theme_name]["badge"]
         title = QLabel(f"<div style='font-size:24px; font-weight:bold'>{APP_NAME}</div>"
                        f"<div style='font-size:15px'>Version {VERSION}</div>"
-                       f"<div class='badge'><b>{STATUS.upper()} TOOL</b></div>")
+                       f"<div style='color:{badge}; font-weight:bold; letter-spacing:1px'>"
+                       f"{STATUS.upper()} TOOL</div>"
+                       f"<div>Idea and packer by {AUTHOR}</div>")
         title.setTextFormat(Qt.TextFormat.RichText)
         top.addWidget(title, 1)
         lay.addLayout(top)

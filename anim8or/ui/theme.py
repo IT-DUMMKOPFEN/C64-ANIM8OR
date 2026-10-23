@@ -86,8 +86,10 @@ QPushButton#primary {{ background: {t['accent']}; color: {t['accent_text']}; bor
     font-weight: bold; padding: 8px 14px; }}
 QPushButton#primary:hover {{ background: {t['accent_hover']}; }}
 QPushButton#primary:disabled {{ background: {t['groove']}; color: {t['muted']}; }}
-QSpinBox, QDoubleSpinBox {{ background: {t['input']}; border: 1px solid {t['input_border']};
-    border-radius: 4px; padding: 3px 6px; }}
+QCheckBox::indicator {{ width: 14px; height: 14px; border: 1px solid {t['input_border']};
+    border-radius: 3px; background: {t['input']}; }}
+QCheckBox::indicator:checked {{ background: {t['accent']}; border-color: {t['accent']}; }}
+QCheckBox::indicator:disabled {{ border-color: {t['groove']}; }}
 QSlider::groove:horizontal {{ height: 4px; background: {t['groove']}; border-radius: 2px; }}
 QSlider::sub-page:horizontal {{ background: {t['accent']}; border-radius: 2px; }}
 QSlider::handle:horizontal {{ background: {t['accent']}; width: 14px; height: 14px;

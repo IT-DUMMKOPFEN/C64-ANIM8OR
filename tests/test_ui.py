@@ -102,12 +102,12 @@ class UiTest(unittest.TestCase):
         from anim8or.core import packer
         w = self.make_window()
         with tempfile.TemporaryDirectory() as d:
-            # pure noise at 25 fps for 60 s does not fit into the C64
+            # 300 different noise pictures (about 260 bytes each) do not fit into the C64
             rng = np.random.default_rng(4)
-            frames = [(rng.random((25, 40)) > 0.5).astype(np.uint8) for _ in range(150)]
-            p = make_gif(Path(d) / "noise.gif", frames, [400] * len(frames))
+            frames = [(rng.random((25, 40)) > 0.5).astype(np.uint8) for _ in range(300)]
+            p = make_gif(Path(d) / "noise.gif", frames, [200] * len(frames))
             w.open_file(str(p))
-            w.fps_spin.setValue(25)
+            w.fps_spin.setValue(5)
             self.assertGreater(w.result.size, packer.DATA_LIMIT)
             self.assertFalse(w.export_btn.isEnabled())
             self.assertIn("TOO LARGE", w.mem_state.text())
@@ -116,7 +116,7 @@ class UiTest(unittest.TestCase):
             w.fit_to_memory("shorten")
             self.assertLessEqual(w.result.size, packer.DATA_LIMIT)
             self.assertTrue(w.export_btn.isEnabled())
-            self.assertEqual(w.result.settings.fps, 25)
+            self.assertEqual(w.result.settings.fps, 5)
             w.apply_theme("day")
             self.shot(w, "06_after_fit_day")
         w.close()

@@ -268,8 +268,17 @@ class MainWindow(QMainWindow):
         v.addWidget(self.reset_btn)
         pl.addWidget(g)
 
-        g = QGroupBox("C64 memory and export")
-        v = QVBoxLayout(g)
+        pl.addStretch(1)
+
+        scroll = QScrollArea()
+        scroll.setWidget(panel)
+        scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.setFixedWidth(330)
+        root.addWidget(scroll)
+        self.setCentralWidget(central)
+
+    def _build_statusbar(self) -> None:
         self.fit_btn = QToolButton()
         self.fit_btn.setObjectName("fitButton")
         self.fit_btn.setText("Fit to memory  ▾")
@@ -284,23 +293,10 @@ class MainWindow(QMainWindow):
         fit_menu.addAction(self.act_fit_shorten)
         fit_menu.addAction(self.act_fit_fps)
         self.fit_btn.setMenu(fit_menu)
-        v.addWidget(self.fit_btn)
         self.export_btn = QPushButton("Export ASM + PRG…")
         self.export_btn.setObjectName("primary")
         self.export_btn.clicked.connect(self.export_dialog)
-        v.addWidget(self.export_btn)
-        pl.addWidget(g)
-        pl.addStretch(1)
 
-        scroll = QScrollArea()
-        scroll.setWidget(panel)
-        scroll.setWidgetResizable(True)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        scroll.setFixedWidth(330)
-        root.addWidget(scroll)
-        self.setCentralWidget(central)
-
-    def _build_statusbar(self) -> None:
         sb = self.statusBar()
         sb.setSizeGripEnabled(False)
         w = QWidget()
@@ -324,6 +320,9 @@ class MainWindow(QMainWindow):
         lay.addWidget(self.mem_bar, 1)
         lay.addWidget(self.mem_state)
         lay.addWidget(self.mem_info)
+        lay.addSpacing(6)
+        lay.addWidget(self.fit_btn)
+        lay.addWidget(self.export_btn)
         sb.addPermanentWidget(w, 1)
 
     # ------------------------------------------------------------------ theme
