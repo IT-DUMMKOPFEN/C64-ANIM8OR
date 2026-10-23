@@ -1,8 +1,9 @@
 name: Build
 
-# Builds the apps for Windows, macOS (Apple Silicon) and Linux (AppImage).
-# Runs on version tags (v*) and by hand (Actions > Build > Run workflow).
-# A tag also creates the GitHub release with all downloads.
+# Builds the apps for Windows, macOS (Apple Silicon) and Linux (AppImage) and runs
+# a self test of every built app.
+#   * by hand (Actions > Build > Run workflow): build and test only
+#   * on a version tag (v*): build, test and publish the GitHub release
 on:
   push:
     tags: ["v*"]
@@ -12,7 +13,29 @@ permissions:
   contents: write
 
 jobs:
+  prepare:
+    runs-on: ubuntu-24.04
+    outputs:
+      publish: ${{ steps.r.outputs.publish }}
+    steps:
+      - uses: actions/checkout@v5
+      - id: r
+        name: Create the release (tags only)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+            gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || \
+              gh release create "$GITHUB_REF_NAME" --prerelease \
+                --title "C64-ANIM8OR ${GITHUB_REF_NAME#v} (Experimental)" \
+                --notes-file packaging/RELEASE_NOTES.md
+          else
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+          fi
+
   build:
+    needs: prepare
     strategy:
       fail-fast: false
       matrix:
@@ -25,9 +48,9 @@ jobs:
             target: linux-x86_64
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
           cache: pip
@@ -59,8 +82,11 @@ jobs:
         run: |
           $p = Start-Process -FilePath "dist\C64-ANIM8OR\C64-ANIM8OR.exe" `
                -ArgumentList "--self-test","tests\data\clip_16x9.mp4" -Wait -PassThru
-          Get-Content selftest.log
-          if ($p.ExitCode -ne 0) { exit 1 }
+          $log = (Get-Content selftest.log -Raw)
+          Write-Output $log
+          $msg = $log.Replace("%","%25").Replace("`r","").Replace("`n","%0A")
+          if ($p.ExitCode -ne 0) { Write-Output "::error title=Self test windows::$msg"; exit 1 }
+          Write-Output "::notice title=Self test windows::$msg"
       - name: Package (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
@@ -76,10 +102,14 @@ jobs:
           QT_QPA_PLATFORM: offscreen
           SELFTEST_LOG: ${{ github.workspace }}/selftest.log
         run: |
-          dist/C64-ANIM8OR.app/Contents/MacOS/C64-ANIM8OR --self-test tests/data/clip_16x9.mp4 \
-            || { cat selftest.log; exit 1; }
-          cat selftest.log
-          file dist/C64-ANIM8OR.app/Contents/MacOS/C64-ANIM8OR
+          set +e
+          dist/C64-ANIM8OR.app/Contents/MacOS/C64-ANIM8OR --self-test tests/data/clip_16x9.mp4
+          status=$?
+          set -e
+          info="$(cat selftest.log; file dist/C64-ANIM8OR.app/Contents/MacOS/C64-ANIM8OR)"
+          msg="$(printf '%s' "$info" | python3 -c 'import sys; print(sys.stdin.read().replace("%","%25").replace("\n","%0A"))')"
+          if [ $status -ne 0 ]; then echo "::error title=Self test macos::$msg"; exit 1; fi
+          echo "::notice title=Self test macos::$msg"
       - name: Package (macOS)
         if: runner.os == 'macOS'
         run: |
@@ -102,31 +132,26 @@ jobs:
         env:
           QT_QPA_PLATFORM: offscreen
           APPIMAGE_EXTRACT_AND_RUN: "1"
+          SELFTEST_LOG: ${{ github.workspace }}/selftest.log
         run: |
           chmod +x release/*.AppImage
+          set +e
           release/C64-ANIM8OR-$VERSION-linux-x86_64.AppImage --self-test tests/data/clip_16x9.mp4
+          status=$?
+          set -e
+          msg="$(python3 -c 'import sys; print(open("selftest.log").read().replace("%","%25").replace("\n","%0A"))')"
+          if [ $status -ne 0 ]; then echo "::error title=Self test linux::$msg"; exit 1; fi
+          echo "::notice title=Self test linux::$msg"
 
-      - uses: actions/upload-artifact@v4
-        with:
-          name: C64-ANIM8OR-${{ matrix.target }}
-          path: release/*
-          if-no-files-found: error
-
-  release:
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: build
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          path: release
-          merge-multiple: true
-      - name: Create the GitHub release
-        env:
-          GH_TOKEN: ${{ github.token }}
+      # ---------------------------------------------------------------- publish
+      - name: Sizes
+        shell: bash
         run: |
           ls -l release
-          gh release create "$GITHUB_REF_NAME" release/* --prerelease \
-            --title "C64-ANIM8OR ${GITHUB_REF_NAME#v} (Experimental)" \
-            --notes-file packaging/RELEASE_NOTES.md
+          echo "::notice title=Files ${{ matrix.target }}::$(ls -l release | tail -n +2 | awk '{print $5" "$9}' | tr '\n' ';')"
+      - name: Upload to the release
+        if: needs.prepare.outputs.publish == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$GITHUB_REF_NAME" release/* --clobber

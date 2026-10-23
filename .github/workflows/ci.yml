@@ -1,19 +1,24 @@
 name: CI
 
 # Every push to main: unit tests, ACME check, 6502 emulator test, UI test with screenshots.
+# Test failures are shown as annotations. The screenshots and the full test log are
+# stored on the helper branch "ci-results" (overwritten by every run).
 on:
   push:
     branches: [main]
   pull_request:
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   test:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
           cache: pip
@@ -34,13 +39,28 @@ jobs:
       - name: Tests
         env:
           QT_QPA_PLATFORM: offscreen
-          SCREENSHOT_DIR: screenshots
-        run: python -m unittest discover -s tests -v
+          SCREENSHOT_DIR: ci-out/screenshots
+        run: |
+          mkdir -p ci-out
+          set +e
+          python -m unittest discover -s tests -v > ci-out/test-output.txt 2>&1
+          status=$?
+          set -e
+          cat ci-out/test-output.txt
+          python tools/ci_annotate.py ci-out/test-output.txt
+          exit $status
 
-      - name: Upload UI screenshots
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: screenshots
-          path: screenshots
-          if-no-files-found: ignore
+      - name: Store screenshots and test log on branch ci-results
+        if: always() && github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd ci-out
+          echo "$GITHUB_SHA" > commit.txt
+          git init -q
+          git checkout -q -b ci-results
+          git config user.name "github-actions"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -q -m "CI results for $GITHUB_SHA"
+          git push -q -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" ci-results
