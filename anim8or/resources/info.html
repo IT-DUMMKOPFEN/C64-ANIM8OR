@@ -30,11 +30,16 @@ be used freely.</p>
 <h2>Third-party software</h2>
 <table>
 <tr><td>Qt for Python (PySide6)</td><td>LGPL-3.0</td></tr>
-<tr><td>FFmpeg (through PyAV)</td><td>LGPL-2.1 or later</td></tr>
 <tr><td>PyAV</td><td>BSD-3-Clause</td></tr>
+<tr><td>FFmpeg (PyAV build)</td><td>LGPL-3.0</td></tr>
+<tr><td>x264, x265 (linked by that FFmpeg build)</td><td>GPL-2.0 or later</td></tr>
 <tr><td>NumPy</td><td>BSD-3-Clause</td></tr>
 <tr><td>Pillow</td><td>MIT-CMU</td></tr>
 </table>
+<p class="muted">The source code of {{APP}} is MIT licensed. Because the
+FFmpeg libraries in the ready-made downloads link x264 and x265 (GPL), the
+downloads as a whole are distributed under the GNU GPL version 3. {{APP}} only
+decodes video and does not use these encoders. Details are in the LICENSE file.</p>
 <p class="muted">The exported player source is written for the ACME
 cross-assembler. ACME is not part of {{APP}} and is not needed to use the
 exported .prg file.</p>

@@ -21,6 +21,15 @@ a = Analysis(
               "PySide6.QtQuick", "PySide6.QtSql", "PySide6.QtTest", "PySide6.QtXml"],
     noarchive=False,
 )
+# Linux: leave out the GTK platform theme of Qt and the GTK libraries it pulls in.
+# They are not needed (the app uses the Fusion style) and bundled GTK libraries
+# can clash with the GTK of the user's system.
+GTK_PARTS = ("libqgtk3", "libgtk-3", "libgdk-3", "libgdk_pixbuf", "libatk-1", "libatk-bridge",
+             "libatspi", "libpango", "libcairo", "libepoxy")
+if sys.platform.startswith("linux"):
+    a.binaries = [b for b in a.binaries
+                  if not any(Path(b[0]).name.startswith(p) for p in GTK_PARTS)]
+
 pyz = PYZ(a.pure)
 
 exe = EXE(

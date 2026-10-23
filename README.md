@@ -79,4 +79,9 @@ Builds for all systems are made by GitHub Actions (*Actions › Build*); a tag
 
 ## License
 
-MIT – see [LICENSE](LICENSE). Copyright © 2026 IT-Dummkopfen.
+The source code is MIT licensed – see [LICENSE](LICENSE).
+Copyright © 2026 IT-Dummkopfen.
+
+The ready-made downloads contain third-party libraries. The FFmpeg build that
+comes with PyAV links the GPL-licensed x264/x265 libraries, so the downloads as
+a whole are distributed under the GNU GPL v3 (details in [LICENSE](LICENSE)).
