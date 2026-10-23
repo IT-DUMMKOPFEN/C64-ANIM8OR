@@ -74,8 +74,9 @@ python -m unittest discover -s tests -v       # ACME and py65 enable more tests
 python tools/build_player.py                  # after changing player_template.asm
 ```
 
-Builds for all systems are made by GitHub Actions (*Actions › Build*); a tag
-`v…` also publishes a release.
+Builds for all systems are made by GitHub Actions (*Actions › Build › Run
+workflow*). Enter a `release_tag` such as `v0.9` to publish the builds as a
+GitHub release; pushing a tag `v…` does the same.
 
 ## License
 
