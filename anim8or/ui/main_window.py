@@ -313,6 +313,7 @@ class MainWindow(QMainWindow):
         self.mem_bar.setProperty("state", "ok")
         self.mem_state = QLabel("No animation")
         self.mem_state.setObjectName("memState")
+        self.mem_state.setToolTip("Use 'Fit to memory' when the animation is too large")
         self.mem_state.setProperty("state", "ok")
         self.mem_info = QLabel("")
         self.mem_info.setObjectName("muted")
@@ -556,7 +557,7 @@ class MainWindow(QMainWindow):
         self.mem_bar.setFormat(f"{size:,} / {packer.DATA_LIMIT:,} bytes  ({pct:.1f} %)")
         if size > packer.DATA_LIMIT:
             over = size - packer.DATA_LIMIT
-            self._set_mem_state("bad", f"✖ TOO LARGE by {over:,} bytes - use Fit to memory")
+            self._set_mem_state("bad", f"✖ TOO LARGE by {over:,} bytes")
         elif pct > 90:
             self._set_mem_state("warn", "⚠ Almost full")
         else:
