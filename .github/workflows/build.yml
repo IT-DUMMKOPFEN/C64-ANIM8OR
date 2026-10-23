@@ -8,6 +8,10 @@ on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      targets:
+        description: "Which systems (all, windows-x64, macos-arm64, linux-x86_64)"
+        default: all
 
 permissions:
   contents: write
@@ -17,8 +21,24 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       publish: ${{ steps.r.outputs.publish }}
+      matrix: ${{ steps.m.outputs.matrix }}
     steps:
       - uses: actions/checkout@v5
+      - id: m
+        name: Systems to build
+        env:
+          TARGETS: ${{ inputs.targets || 'all' }}
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, os
+          systems = [{"os": "windows-latest", "target": "windows-x64"},
+                     {"os": "macos-14", "target": "macos-arm64"},
+                     {"os": "ubuntu-22.04", "target": "linux-x86_64"}]
+          want = os.environ["TARGETS"].replace(" ", "").split(",")
+          if "all" not in want:
+              systems = [s for s in systems if s["target"] in want]
+          print("matrix=" + json.dumps(systems))
+          PY
       - id: r
         name: Create the release (tags only)
         env:
@@ -39,13 +59,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: windows-latest
-            target: windows-x64
-          - os: macos-14
-            target: macos-arm64
-          - os: ubuntu-22.04
-            target: linux-x86_64
+        include: ${{ fromJSON(needs.prepare.outputs.matrix) }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v5
@@ -144,6 +158,11 @@ jobs:
           echo "::notice title=Self test linux::$msg"
 
       # ---------------------------------------------------------------- publish
+      - name: Largest files in the app
+        shell: bash
+        run: |
+          list="$(du -ak dist | sort -n | tail -22 | awk '{printf "%7.1f MB  %s;", $1/1024, $2}')"
+          echo "::notice title=Largest files ${{ matrix.target }}::$list"
       - name: Sizes
         shell: bash
         run: |
