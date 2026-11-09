@@ -37,7 +37,7 @@ jobs:
           python3 - <<'PY' >> "$GITHUB_OUTPUT"
           import json, os
           systems = [{"os": "windows-latest", "target": "windows-x64"},
-                     {"os": "macos-14", "target": "macos-arm64"},
+                     {"os": "macos-15", "target": "macos-arm64"},
                      {"os": "ubuntu-22.04", "target": "linux-x86_64"}]
           want = os.environ["TARGETS"].replace(" ", "").split(",")
           if "all" not in want:
