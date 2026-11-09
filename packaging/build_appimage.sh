@@ -1,8 +1,8 @@
 #!/bin/sh
 # Build the Linux AppImage from the PyInstaller folder dist/C64-ANIM8OR.
-#   sh packaging/build_appimage.sh 0.8a
+#   sh packaging/build_appimage.sh 0.9a
 set -eu
-VERSION="${1:-0.8a}"
+VERSION="${1:-0.9a}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 APPDIR="$ROOT/build/AppDir"
 rm -rf "$APPDIR"

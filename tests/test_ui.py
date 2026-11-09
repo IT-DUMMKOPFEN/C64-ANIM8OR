@@ -218,7 +218,7 @@ class UiTest(unittest.TestCase):
             text = i.browser.toPlainText()
             self.assertIn("Idea and packer by IT-Dummkopfen", text)
             self.assertIn("in-house development", text)
-            self.assertIn("0.8a", i.windowTitle() + text)
+            self.assertIn("0.9a", i.windowTitle() + text)
             self.shot(i, f"08_info_{theme_name}")
             i.close()
 

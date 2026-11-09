@@ -1,4 +1,4 @@
-**C64-ANIM8OR 0.8a – Experimental tool.** Idea and packer by IT-Dummkopfen.
+**C64-ANIM8OR 0.9a – Experimental tool.** Idea and packer by IT-Dummkopfen.
 
 Turns GIF animations and videos (MP4 …) into black-and-white PETSCII animations
 that play on a real Commodore 64 – flicker-free and in an endless loop.
@@ -7,10 +7,10 @@ that play on a real Commodore 64 – flicker-free and in an endless loop.
 
 | System | File |
 |---|---|
-| Windows 10/11 (64 bit) | `C64-ANIM8OR-0.8a-windows-x64.zip` – unzip, start `C64-ANIM8OR.exe` |
-| macOS 11+ (Apple Silicon) | `C64-ANIM8OR-0.8a-macos-arm64.dmg` – drag the app to *Applications* |
-| Linux (x86-64) | `C64-ANIM8OR-0.8a-linux-x86_64.AppImage` – `chmod +x`, then start |
-| Linux (x86-64) | `C64-ANIM8OR-0.8a-linux-x86_64.tar.gz` – the same without AppImage |
+| Windows 10/11 (64 bit) | `C64-ANIM8OR-0.9a-windows-x64.zip` – unzip, start `C64-ANIM8OR.exe` |
+| macOS 11+ (Apple Silicon) | `C64-ANIM8OR-0.9a-macos-arm64.dmg` – drag the app to *Applications* |
+| Linux (x86-64) | `C64-ANIM8OR-0.9a-linux-x86_64.AppImage` – `chmod +x`, then start |
+| Linux (x86-64) | `C64-ANIM8OR-0.9a-linux-x86_64.tar.gz` – the same without AppImage |
 
 **macOS:** the app is not signed by Apple. On the first start, right-click the
 app and choose *Open*, or allow it in *System Settings › Privacy & Security*.
@@ -18,7 +18,18 @@ app and choose *Open*, or allow it in *System Settings › Privacy & Security*.
 **Windows:** SmartScreen may warn about an unknown publisher – choose
 *More info › Run anyway*.
 
-### What's in 0.8a
+### New in 0.9a
+
+- **ACX cruncher**: a real LZ cruncher made for video. It copies from the
+  previous frame (also shifted, for motion), the data is usually 35–65 % of
+  the nibble packer's size – about twice as long animations
+- **Grey** (black, 3 greys, white) and **16 colours** with the ACX cruncher,
+  flicker-free via the hires bitmap mode
+- Optional question at the end of the film: **PLAY AGAIN? (Y/N)**
+- The ACME player for ACX data is exported fully commented, like the others
+- macOS build on the macos-15 runner (macos-14 was retired by GitHub)
+
+### Everything in 0.9a
 
 - Import of GIF animations and videos (MP4, MOV, WEBM, MKV, AVI …)
 - Centre 4:3 crop for every other format (e.g. 16:9)

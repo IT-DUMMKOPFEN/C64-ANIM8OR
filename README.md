@@ -1,6 +1,6 @@
 # C64-ANIM8OR
 
-**Version 0.8a – Experimental tool.** Idea and packer by **IT-Dummkopfen**.
+**Version 0.9a – Experimental tool.** Idea and packer by **IT-Dummkopfen**.
 
 C64-ANIM8OR turns GIF animations and videos into black-and-white PETSCII
 animations that play on a real Commodore 64 – flicker-free and in an endless

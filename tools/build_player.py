@@ -41,7 +41,7 @@ FPS_RANGE = range(3, 26)
 
 
 def fill_template(fps: int, data_file: str, prg_file: str, player_file: str = "player.asm",
-                  title: str = "-", version: str = "0.8a", quality: str = "full",
+                  title: str = "-", version: str = "0.9a", quality: str = "full",
                   end_mode: int = 0) -> str:
     t = (RES / VARIANTS[quality][0]).read_text(encoding="utf-8")
     for k, v in {"@FPS@": str(fps), "@DATA_FILE@": data_file, "@PRG_FILE@": prg_file,
