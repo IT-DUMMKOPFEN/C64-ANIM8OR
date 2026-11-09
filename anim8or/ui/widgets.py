@@ -24,6 +24,13 @@ def bits_to_qimage(bits: np.ndarray) -> QImage:
     return QImage(arr.tobytes(), w, h, w, QImage.Format.Format_Grayscale8).copy()
 
 
+def rgb_to_qimage(rgb: np.ndarray) -> QImage:
+    """(h, w, 3) uint8 array -> RGB image of that size."""
+    arr = np.ascontiguousarray(rgb.astype(np.uint8))
+    h, w, _ = arr.shape
+    return QImage(arr.tobytes(), w, h, 3 * w, QImage.Format.Format_RGB888).copy()
+
+
 class ScreenView(QWidget):
     """Shows a picture in a 4:3 area, like a C64 screen on a TV."""
 

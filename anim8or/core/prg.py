@@ -27,29 +27,61 @@ RESOURCES = Path(__file__).resolve().parent.parent / "resources"
 LOAD_ADDRESS = 0x0801
 
 
-PLAYER_FILES = {"full": "player", "quarter": "player_quarter"}
+PLAYER_FILES = {"full": "player", "quarter": "player_quarter",
+                "acx_bw": "player_acx_bw", "acx_quarter": "player_acx_quarter",
+                "acx_grey": "player_acx_grey", "acx_colour": "player_acx_colour"}
+# where the data must end for each player
+DATA_ENDS = {"full": DATA_START + DATA_LIMIT, "quarter": DATA_START + DATA_LIMIT,
+             "acx_bw": 0xD000, "acx_quarter": 0xD000, "acx_grey": 0xC000, "acx_colour": 0xC000}
 
 
-@lru_cache(maxsize=2)
-def _player(quarter: bool = False) -> tuple[bytes, dict]:
-    name = PLAYER_FILES["quarter" if quarter else "full"]
+def player_key(quarter: bool = False, crunch_mode: str | None = None) -> str:
+    """The player for the nibble formats (crunch_mode None) or an ACX mode."""
+    if crunch_mode is not None:
+        return f"acx_{crunch_mode}"
+    return "quarter" if quarter else "full"
+
+
+@lru_cache(maxsize=8)
+def _player_by_key(name_key: str) -> tuple[bytes, dict]:
+    name = PLAYER_FILES[name_key]
     code = (RESOURCES / f"{name}.bin").read_bytes()
     meta = json.loads((RESOURCES / f"{name}.json").read_text(encoding="utf-8"))
-    if LOAD_ADDRESS + len(code) != DATA_START:
-        raise RuntimeError("player.bin does not end at the data start address")
+    if LOAD_ADDRESS + len(code) != meta["data_start"]:
+        raise RuntimeError(f"{name}.bin does not end at the data start address")
     return code, meta
 
 
-def player_code_size(quarter: bool = False) -> int:
+def data_start(key: str) -> int:
+    return _player_by_key(key)[1]["data_start"]
+
+
+def data_limit(key: str) -> int:
+    """Bytes available for the data with this player in a single .prg."""
+    return DATA_ENDS[key] - data_start(key)
+
+
+def _player(quarter: bool = False) -> tuple[bytes, dict]:
+    return _player_by_key(player_key(quarter))
+
+
+def player_code_size(quarter: bool = False, crunch_mode: str | None = None) -> int:
     """Bytes of real player code (without the zero gap up to $1000)."""
-    return _player(quarter)[1]["code_size"]
+    return _player_by_key(player_key(quarter, crunch_mode))[1]["code_size"]
 
 
-def build_prg(data: bytes, fps: int, quarter: bool = False) -> bytes:
-    """The .prg for data of format v3 (quarter=False) or v4 (quarter=True)."""
-    if len(data) > DATA_LIMIT:
-        raise ValueError(f"animation data too large: {len(data)} > {DATA_LIMIT} bytes")
-    code, meta = _player(quarter)
+def build_prg(data: bytes, fps: int, quarter: bool = False, crunch_mode: str | None = None,
+              end_mode: int = 0) -> bytes:
+    """The .prg for nibble data (format v3, quarter=True: v4) or, with crunch_mode
+    (bw, quarter, grey, colour), for ACX cruncher data.
+
+    end_mode (ACX players only): 0 = endless loop, 1 = ask PLAY AGAIN? (Y/N).
+    """
+    key = player_key(quarter, crunch_mode)
+    limit = data_limit(key)
+    if len(data) > limit:
+        raise ValueError(f"animation data too large: {len(data)} > {limit} bytes")
+    code, meta = _player_by_key(key)
     if not meta["fps_min"] <= fps <= meta["fps_max"]:
         raise ValueError("frame rate out of range")
     mem = bytearray(code)
@@ -58,6 +90,8 @@ def build_prg(data: bytes, fps: int, quarter: bool = False) -> bytes:
             mem[p["offset"]] = fps
         elif p["kind"] == "vsync_minus_fps":
             mem[p["offset"]] = meta["vsync_hz"] - fps
+        elif p["kind"] == "endmode":
+            mem[p["offset"]] = 1 if end_mode else 0
         else:  # pragma: no cover
             raise RuntimeError("unknown patch kind")
     return bytes([LOAD_ADDRESS & 0xFF, LOAD_ADDRESS >> 8]) + bytes(mem) + data

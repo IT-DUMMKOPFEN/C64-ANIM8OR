@@ -16,11 +16,11 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDoubleSpinBo
 from .. import APP_NAME, AUTHOR, STATUS, VERSION
 from ..core import export as exporter
 from ..core import packer, project, video
-from ..core.imageproc import Adjustments, preview_adjusted
+from ..core.imageproc import Adjustments, preview_adjusted, symbols_to_rgb
 from . import theme
 from .dialogs import HelpDialog, InfoDialog
 from .tasks import Task, TaskRunner
-from .widgets import LabeledSlider, Pane, bits_to_qimage, pil_to_qimage
+from .widgets import LabeledSlider, Pane, bits_to_qimage, pil_to_qimage, rgb_to_qimage
 
 VIDEO_SUFFIXES = (".gif", ".mp4", ".m4v", ".mov", ".webm", ".mkv", ".avi")
 OPEN_FILTER = ("Animations and videos (*.gif *.mp4 *.m4v *.mov *.webm *.mkv *.avi);;"
@@ -41,7 +41,22 @@ QUALITY_HINT = {
                "sharper, but needs about 2.5 to 4.5 times the memory and more time to decode "
                "on the C64.",
 }
-PANE_TITLE = {"full": "C64 RESULT  ·  40 × 25", "quarter": "C64 RESULT  ·  80 × 50 QUARTER BLOCKS"}
+PANE_TITLE = {"full": "C64 RESULT  ·  40 × 25", "quarter": "C64 RESULT  ·  80 × 50 QUARTER BLOCKS",
+              "grey": "C64 RESULT  ·  40 × 25  ·  5 GREYS", "colour": "C64 RESULT  ·  40 × 25  ·  16 COLOURS"}
+PACKER_TEXT = {
+    "nibble": "ANIM8OR nibble packer",
+    "acx": "ACX cruncher  (much smaller)",
+}
+PACKER_HINT = {
+    "nibble": "The original run-length packer (formats v3 / v4). Black and white only.",
+    "acx": "LZ cruncher that copies from the previous frame (also shifted, for motion): "
+           "usually 35-65 % of the nibble packer's size. Needed for grey and colour.",
+}
+COLOURS_TEXT = {
+    "bw": "Black / white",
+    "grey": "Grey  ·  black, 3 greys, white",
+    "colour": "16 colours",
+}
 
 
 def fmt_time(t: float) -> str:
@@ -87,6 +102,15 @@ class MainWindow(QMainWindow):
         saved_quality = self.settings_store.value("quality")
         if saved_quality in project.QUALITIES:
             self.set_quality(saved_quality)
+        saved = self.settings_store.value("packer")
+        if saved in project.PACKERS:
+            self.set_packer(saved)
+        saved = self.settings_store.value("colours")
+        if saved in project.COLOUR_MODES:
+            self.set_colours(saved)
+        self.ask_cb.setChecked(str(self.settings_store.value("ask_again", "false")).lower()
+                               in ("true", "1"))
+        self._update_mode_widgets()
         self._fps_warning()
         self._set_clip_loaded(False)
         geo = self.settings_store.value("geometry")
@@ -211,6 +235,32 @@ class MainWindow(QMainWindow):
         pl = QVBoxLayout(panel)
         pl.setContentsMargins(0, 0, 4, 0)
         pl.setSpacing(4)
+
+        g = QGroupBox("Packer and colours")
+        v = QVBoxLayout(g)
+        self.packer_combo = QComboBox()
+        for k in project.PACKERS:
+            self.packer_combo.addItem(PACKER_TEXT[k], k)
+        self.packer_combo.setToolTip("How the frames are stored in the C64 memory")
+        self.packer_combo.currentIndexChanged.connect(self._packer_changed)
+        self.packer_hint = QLabel(PACKER_HINT[project.DEFAULT_PACKER])
+        self.packer_hint.setObjectName("muted")
+        self.packer_hint.setWordWrap(True)
+        self.colours_combo = QComboBox()
+        for k in project.COLOUR_MODES:
+            self.colours_combo.addItem(COLOURS_TEXT[k], k)
+        self.colours_combo.setToolTip("Grey and 16 colours need the ACX cruncher. Every "
+                                      "character cell (8 × 8 pixels) gets one colour.")
+        self.colours_combo.currentIndexChanged.connect(self._colours_changed)
+        self.ask_cb = QCheckBox("At the end ask PLAY AGAIN? (Y/N)")
+        self.ask_cb.setToolTip("ACX cruncher only. Off: the animation loops forever. "
+                               "On: after the last frame the C64 asks; N resets the C64.")
+        self.ask_cb.toggled.connect(lambda on: self.settings_store.setValue("ask_again", on))
+        v.addWidget(self.packer_combo)
+        v.addWidget(self.packer_hint)
+        v.addWidget(self.colours_combo)
+        v.addWidget(self.ask_cb)
+        pl.addWidget(g)
 
         g = QGroupBox("Quality")
         v = QVBoxLayout(g)
@@ -450,12 +500,13 @@ class MainWindow(QMainWindow):
 
     def _set_clip_loaded(self, loaded: bool) -> None:
         for w in (self.play_btn, self.frame_slider, self.quality_combo, self.fps_spin,
+                  self.packer_combo, self.colours_combo,
                   self.start_spin, self.end_spin,
                   self.whole_btn, self.reset_btn, self.fit_btn, self.invert_cb, self.auto_cb,
                   *self.image_sliders):
             w.setEnabled(loaded)
-        self.s_threshold.setEnabled(loaded and not self.auto_cb.isChecked())
         self.act_play.setEnabled(loaded)
+        self._update_mode_widgets()
         self._update_export_state()
 
     # ------------------------------------------------------------------ settings
@@ -468,7 +519,8 @@ class MainWindow(QMainWindow):
             invert=self.invert_cb.isChecked(), threshold=self.s_threshold.value(),
             auto_threshold=self.auto_cb.isChecked())
         return project.Settings(fps=self.fps_spin.value(), start=self.start_spin.value(),
-                                end=self.end_spin.value(), adj=adj, quality=self.quality())
+                                end=self.end_spin.value(), adj=adj, quality=self.quality(),
+                                packer=self.packer(), colours=self.colours())
 
     def quality(self) -> str:
         return self.quality_combo.currentData() or project.DEFAULT_QUALITY
@@ -476,8 +528,54 @@ class MainWindow(QMainWindow):
     def set_quality(self, quality: str) -> None:
         self.quality_combo.setCurrentIndex(project.QUALITIES.index(quality))
 
+    def packer(self) -> str:
+        return self.packer_combo.currentData() or project.DEFAULT_PACKER
+
+    def set_packer(self, packer_name: str) -> None:
+        self.packer_combo.setCurrentIndex(project.PACKERS.index(packer_name))
+
+    def colours(self) -> str:
+        return self.colours_combo.currentData() or project.DEFAULT_COLOURS
+
+    def set_colours(self, colours: str) -> None:
+        self.colours_combo.setCurrentIndex(project.COLOUR_MODES.index(colours))
+
+    def end_mode(self) -> int:
+        """1 = ask PLAY AGAIN? (Y/N) at the end (ACX players only)."""
+        return 1 if self.ask_cb.isChecked() and self.packer() == "acx" else 0
+
+    def _mode_key(self) -> str:
+        """full, quarter, grey or colour - used for titles and frame-rate warnings."""
+        return self.colours() if self.colours() != "bw" else self.quality()
+
+    def _update_mode_widgets(self) -> None:
+        """Enable only the combinations that exist: grey and colour need the cruncher
+        and full blocks; the question at the end needs the cruncher."""
+        acx = self.packer() == "acx"
+        model = self.colours_combo.model()
+        for i, k in enumerate(project.COLOUR_MODES):
+            item = model.item(i)
+            if item is not None:
+                item.setEnabled(k == "bw" or acx)
+        qmodel = self.quality_combo.model()
+        qitem = qmodel.item(project.QUALITIES.index("quarter"))
+        if qitem is not None:
+            qitem.setEnabled(self.colours() == "bw")
+        loaded = self.clip is not None
+        self.ask_cb.setEnabled(acx)
+        self.packer_hint.setText(PACKER_HINT[self.packer()])
+        bw = self.colours() == "bw"
+        self.auto_cb.setText("Automatic threshold" if bw else
+                             "Automatic levels" if self.colours() == "grey" else
+                             "Automatic (not used for colour)")
+        self.auto_cb.setEnabled(loaded and self.colours() != "colour")
+        self.s_threshold.setEnabled(loaded and bw and not self.auto_cb.isChecked())
+        self.c64_pane.title.setText(PANE_TITLE[self._mode_key()])
+
     def apply_settings(self, s: project.Settings) -> None:
         self._updating = True
+        self.set_packer(s.packer)
+        self.set_colours(s.colours)
         self.set_quality(s.quality)
         self.fps_spin.setValue(s.fps)
         self.start_spin.setValue(s.start)
@@ -515,14 +613,43 @@ class MainWindow(QMainWindow):
         q = self.quality()
         self.settings_store.setValue("quality", q)
         self.quality_hint.setText(QUALITY_HINT[q])
-        self.c64_pane.title.setText(PANE_TITLE[q])
+        self._update_mode_widgets()
         self._fps_warning()
         self._changed()
 
+    def _packer_changed(self, *_args) -> None:
+        self.settings_store.setValue("packer", self.packer())
+        if self.packer() != "acx" and self.colours() != "bw":
+            self._updating_combo(lambda: self.set_colours("bw"))
+        self._update_mode_widgets()
+        self._fps_warning()
+        self._changed()
+
+    def _colours_changed(self, *_args) -> None:
+        c = self.colours()
+        if c != "bw" and self.packer() != "acx":          # e.g. set by code
+            self._updating_combo(lambda: self.set_packer("acx"))
+        if c != "bw" and self.quality() != "full":
+            self._updating_combo(lambda: self.set_quality("full"))
+            self.quality_hint.setText(QUALITY_HINT["full"])
+        self.settings_store.setValue("colours", c)
+        self._update_mode_widgets()
+        self._fps_warning()
+        self._changed()
+
+    def _updating_combo(self, fn) -> None:
+        old = self._updating
+        self._updating = True
+        try:
+            fn()
+        finally:
+            self._updating = old
+
     def _fps_warning(self) -> None:
-        q = self.quality()
-        limit = project.FPS_WARN[q]
-        what = "with quarter blocks " if q == "quarter" else ""
+        q = self._mode_key()
+        limit = project.fps_warn(self.packer(), q)
+        what = {"quarter": "with quarter blocks ", "grey": "in grey ",
+                "colour": "in colour "}.get(q, "")
         self.fps_warning.setText(
             f"⚠ {limit} fps or more {what}may be too many frames per second: frames with "
             "lots of detail can take longer than one frame time to decode on the C64, "
@@ -530,7 +657,7 @@ class MainWindow(QMainWindow):
         self.fps_warning.setVisible(self.fps_spin.value() >= limit)
 
     def _auto_toggled(self, on: bool) -> None:
-        self.s_threshold.setEnabled(not on and self.clip is not None)
+        self.s_threshold.setEnabled(not on and self.clip is not None and self.colours() == "bw")
         if not on and self.result is not None:
             self._updating = True
             self.s_threshold.setValue(self.result.threshold)     # start from the auto value
@@ -587,7 +714,7 @@ class MainWindow(QMainWindow):
         self.frame_pos = min(self.frame_pos, max(0, n - 1))
         self.frame_slider.setValue(self.frame_pos)
         self.frame_slider.blockSignals(False)
-        if result.settings.adj.auto_threshold:
+        if result.settings.adj.auto_threshold and result.settings.colours == "bw":
             self.s_threshold.set_value_text(f"auto: {result.threshold}")
         self._show_result_state()
         self.show_frame()
@@ -602,19 +729,24 @@ class MainWindow(QMainWindow):
             self._update_export_state()
             return
         size = r.size
-        pct = 100.0 * size / packer.DATA_LIMIT
-        self.mem_bar.setValue(min(size, packer.DATA_LIMIT))
-        self.mem_bar.setFormat(f"{size:,} / {packer.DATA_LIMIT:,} bytes  ({pct:.1f} %)")
-        if size > packer.DATA_LIMIT:
-            over = size - packer.DATA_LIMIT
+        limit = r.limit
+        pct = 100.0 * size / limit
+        self.mem_bar.setRange(0, limit)
+        self.mem_bar.setValue(min(size, limit))
+        self.mem_bar.setFormat(f"{size:,} / {limit:,} bytes  ({pct:.1f} %)")
+        if size > limit:
+            over = size - limit
             self._set_mem_state("bad", f"✖ TOO LARGE by {over:,} bytes")
         elif pct > 90:
             self._set_mem_state("warn", "⚠ Almost full")
         else:
             self._set_mem_state("ok", "✔ Fits into the C64")
-        q = "quarter blocks" if r.quarter else "full blocks"
+        q = {"bw": "black/white", "quarter": "quarter blocks", "grey": "grey",
+             "colour": "16 colours"}[r.settings.crunch_mode]
+        pk = "ACX" if r.settings.packer == "acx" else "nibble"
+        rate = f"{r.size / r.duration:,.0f} B/s  ·  " if r.duration else ""
         self.mem_info.setText(f"{r.frames:,} frames  ·  {fmt_time(r.duration)}  ·  "
-                              f"{r.settings.fps} fps  ·  {q}")
+                              f"{r.settings.fps} fps  ·  {q}  ·  {rate}{pk}")
         self._update_export_state()
 
     def _set_mem_state(self, state: str, text: str) -> None:
@@ -725,11 +857,18 @@ class MainWindow(QMainWindow):
         src_index = int(r.indices[i])
         img = preview_adjusted(self._source_image(src_index), r.settings.adj)
         self.src_pane.view.set_image(pil_to_qimage(img), smooth=self.clip.geometry != "native")
-        self.c64_pane.view.set_image(bits_to_qimage(r.bits[i]), smooth=False)
+        cm = r.settings.colours
+        if cm == "bw":
+            self.c64_pane.view.set_image(bits_to_qimage(r.bits[i]), smooth=False)
+            extra = (f"threshold {r.threshold}"
+                     f"{' (auto)' if r.settings.adj.auto_threshold else ''}")
+        else:
+            self.c64_pane.view.set_image(rgb_to_qimage(symbols_to_rgb(r.bits[i], cm)),
+                                         smooth=False)
+            extra = "5 grey levels" if cm == "grey" else "16 C64 colours"
         fps = r.settings.fps
         t = i / fps
-        self.c64_pane.info.setText(f"Frame {i + 1:,} / {r.frames:,}  ·  threshold {r.threshold}"
-                                   f"{' (auto)' if r.settings.adj.auto_threshold else ''}")
+        self.c64_pane.info.setText(f"Frame {i + 1:,} / {r.frames:,}  ·  {extra}")
         self.time_label.setText(f"{fmt_time(t)} / {fmt_time(r.duration)}")
         self.fps_label.setText(f"PREVIEW  {fps} FPS")
 
@@ -742,7 +881,7 @@ class MainWindow(QMainWindow):
             return
         if not r.fits:
             self._warn("Too large for the C64",
-                       f"The animation needs {r.size:,} bytes, but only {packer.DATA_LIMIT:,} bytes "
+                       f"The animation needs {r.size:,} bytes, but only {r.limit:,} bytes "
                        "of C64 memory are available.\n\nUse 'Fit to memory', a shorter range or a "
                        "lower frame rate.")
             return
@@ -757,9 +896,12 @@ class MainWindow(QMainWindow):
     def export_to(self, folder: Path, base: str):
         r = self.result
         try:
+            acx = r.settings.packer == "acx"
             files = exporter.export(r.data, r.bits, r.settings.fps, folder, base,
                                     title=self.clip.name if self.clip else base,
-                                    quarter=r.quarter)
+                                    quarter=r.quarter,
+                                    crunch_mode=r.settings.crunch_mode if acx else None,
+                                    end_mode=self.end_mode())
         except (exporter.ExportError, OSError) as e:
             self._error("Export failed", str(e))
             return None

@@ -28,6 +28,9 @@ and played by a small, flicker-free player program on the C64.</p>
 <li><a href="#player">The ACME player script, step by step</a></li>
 <li><a href="#trouble">Troubleshooting and tips</a></li>
 <li><a href="#keys">Keyboard shortcuts</a></li>
+<li><a href="#acx">The ACX cruncher</a></li>
+<li><a href="#colour">Grey and 16 colours</a></li>
+<li><a href="#again">Loop forever or ask PLAY AGAIN?</a></li>
 </ol>
 
 <!-- ================================================================== -->
@@ -467,7 +470,8 @@ e.g. &ldquo;animation data too large&rdquo;.</p>
 <tr><td>The picture is almost all black or all white</td><td>Switch on Automatic threshold, or change Brightness / Gamma.</td></tr>
 <tr><td>The subject disappears in the background</td><td>Raise Contrast, try the Red / Green / Blue channels, or Invert.</td></tr>
 <tr><td>Flickering noise in dark areas</td><td>Lower the Brightness a little or raise the threshold; it also saves memory.</td></tr>
-<tr><td>Plays slower than chosen on the C64</td><td>Too much detail for the frame rate: choose a lower frame rate (see the warning from 12&nbsp;fps, 10&nbsp;fps with quarter blocks).</td></tr>
+<tr><td>Plays slower than chosen on the C64</td><td>Too much detail for the frame rate: choose a lower frame rate (see the warning from 12&nbsp;fps, 10&nbsp;fps with quarter blocks; with the ACX cruncher from 16&nbsp;fps, 13&nbsp;fps with quarter blocks, grey and colour).</td></tr>
+<tr><td>Grey / 16 colours cannot be selected</td><td>They need the <b>ACX cruncher</b> (Packer and colours) and full blocks.</td></tr>
 <tr><td>Quarter blocks do not fit into the memory</td><td>They need about 2.5 to 4.5 times as much: use <b>Fit to memory</b>, a shorter range, a lower frame rate, or Full blocks.</td></tr>
 <tr><td>A video cannot be opened</td><td>The file may be damaged or use an unusual codec. Convert it to MP4 (H.264) and try again.</td></tr>
 <tr><td>macOS says the app cannot be checked</td><td>The app is not signed. Right-click it and choose <i>Open</i>, or allow it in <i>System Settings &#9656; Privacy &amp; Security</i>.</td></tr>
@@ -482,6 +486,65 @@ e.g. &ldquo;animation data too large&rdquo;.</p>
 <tr><td>Ctrl+T / &#8984;T</td><td>Day / night mode</td></tr>
 <tr><td>F1</td><td>Help</td></tr>
 </table>
+
+
+<!-- ================================================================== -->
+<h2><a name="acx"></a>16. The ACX cruncher</h2>
+<p>Besides the nibble packer, {{APP}} has a real cruncher: <b>ACX</b>. Choose
+it under <b>Packer and colours</b>. The data usually needs only 35&ndash;65&nbsp;%
+of the nibble packer&rsquo;s memory, so the animations can be about twice as long.
+It is needed for <a href="#colour">grey and colour</a>.</p>
+<p>ACX is an LZ77-type cruncher made for video. Its dictionary is not only the
+frame being built but also the <b>previous frame</b> &ndash; it is still on the
+visible screen while the next one is drawn into the hidden screen, so it costs
+no memory. A frame is a sequence of tokens:</p>
+<table>
+<tr><th>Token</th><th>Meaning</th></tr>
+<tr><td>PREV&nbsp;L</td><td>copy L cells from the previous frame, same place (most of a video)</td></tr>
+<tr><td>MOVE&nbsp;d&nbsp;L</td><td>copy L cells from the previous frame, d cells away (motion, camera pans; d up to &plusmn;3 rows and columns)</td></tr>
+<tr><td>MATCH&nbsp;o&nbsp;L</td><td>copy L cells from this frame, o cells back (o&nbsp;=&nbsp;1: a run of equal cells, o&nbsp;=&nbsp;40: the row above)</td></tr>
+<tr><td>LIT&nbsp;n</td><td>n new cells: 1 bit each (black/white), 4 bits (quarter blocks, colour) or 3 bits (grey)</td></tr>
+</table>
+<p>Everything is coded in bits. Numbers use the interlaced Elias gamma code
+(1&nbsp;=&nbsp;<code>1</code>, 2&nbsp;=&nbsp;<code>001</code>, 3&nbsp;=&nbsp;<code>011</code>,
+4&nbsp;=&nbsp;<code>00001</code> &hellip;). The lengths of PREV use an Exp-Golomb code
+whose order k (0&ndash;7) is chosen for every frame, because unchanged stretches
+are often long. The prefix of a token depends on the token before it (after LIT
+there is never another LIT, after PREV never another PREV), which saves bits:</p>
+<table>
+<tr><th>Before</th><th>0</th><th>10</th><th>110</th><th>111</th></tr>
+<tr><td>frame start, MATCH, MOVE</td><td>PREV</td><td>LIT</td><td>MATCH</td><td>MOVE</td></tr>
+<tr><td>PREV</td><td>LIT</td><td>MATCH</td><td colspan="2">11 = MOVE</td></tr>
+<tr><td>LIT</td><td>PREV</td><td>MATCH</td><td colspan="2">11 = MOVE</td></tr>
+</table>
+<p>Every frame starts with a number v (1&nbsp;=&nbsp;END, 2&ndash;257: the frame stays
+v&minus;1 ticks &ndash; equal frames cost nothing) and 3 bits for k. For every frame
+the cheapest sequence of tokens is found with dynamic programming over the
+1000 cells. The C64 player decrunches each frame in real time (STEP&nbsp;5 of the
+exported player file explains it line by line).</p>
+
+<!-- ================================================================== -->
+<h2><a name="colour"></a>17. Grey and 16 colours</h2>
+<p>With the ACX cruncher the animation can also be:</p>
+<table>
+<tr><th>Colours</th><th>What you get</th></tr>
+<tr><td>Grey</td><td>black, dark grey, grey, light grey and white. With <b>Automatic
+levels</b> the brightness is stretched first so that the whole range is used.</td></tr>
+<tr><td>16 colours</td><td>every cell gets the C64 colour that is nearest to its
+average colour (the image settings are applied first).</td></tr>
+</table>
+<p>Every character cell (8&times;8 pixels) has one colour, so the picture is
+40&nbsp;&times;&nbsp;25. Technically the player uses the <b>hires bitmap mode</b>
+with an empty bitmap at $E000: there each cell shows the colour from its byte in
+the screen memory. Unlike colour RAM, the screen memory can be double-buffered,
+so colour animations play without flicker and tearing too. The data then has
+$0C00&ndash;$BFFF (about 45&nbsp;KB), the screens are at $C000 and $C400.</p>
+
+<!-- ================================================================== -->
+<h2><a name="again"></a>18. Loop forever or ask PLAY AGAIN?</h2>
+<p>The nibble players loop forever. With the ACX cruncher you can tick
+<b>At the end ask PLAY AGAIN? (Y/N)</b>: after the last frame the C64 shows the
+question. <b>Y</b> plays everything again, <b>N</b> resets the C64.</p>
 
 <p class="muted">{{APP}} {{VERSION}} &middot; {{STATUS}} tool &middot; idea and packer by {{AUTHOR}} &middot; MIT License</p>
 </body></html>

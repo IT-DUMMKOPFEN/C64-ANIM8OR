@@ -137,6 +137,47 @@ class UiTest(unittest.TestCase):
         w.set_quality("full")
         w.close()
 
+    @unittest.skipUnless(have_module("av"), "PyAV not installed")
+    def test_cruncher_grey_and_colour(self):
+        from anim8or.core import cruncher, prg
+        w = self.make_window()
+        w.set_packer("nibble")
+        w.open_file(str(DATA / "clip_16x9.mp4"))
+        nibble_size = w.result.size
+        # grey and colour are not offered with the nibble packer
+        self.assertFalse(w.colours_combo.model().item(1).isEnabled())
+        self.assertFalse(w.ask_cb.isEnabled())
+        w.set_packer("acx")
+        self.assertEqual(w.result.settings.packer, "acx")
+        self.assertLess(w.result.size, nibble_size)
+        self.assertTrue(w.colours_combo.model().item(2).isEnabled())
+        w.set_quality("quarter")
+        w.set_colours("colour")                  # switches back to full blocks
+        self.assertEqual(w.quality(), "full")
+        self.assertFalse(w.quality_combo.model().item(1).isEnabled())
+        self.assertEqual(w.result.settings.colours, "colour")
+        self.assertIn("16 COLOURS", w.c64_pane.title.text())
+        self.assertEqual(w.result.limit, prg.data_limit("acx_colour"))
+        w.ask_cb.setChecked(True)
+        w.frame_slider.setValue(w.result.frames // 2)
+        w.apply_theme("day")
+        self.shot(w, "11_colour_day")
+        w.set_colours("grey")
+        self.assertIn("levels", w.auto_cb.text())
+        w.apply_theme("night")
+        self.shot(w, "12_grey_night")
+        with tempfile.TemporaryDirectory() as d:
+            files = w.export_to(Path(d), "g")
+            start = prg.data_start("acx_grey")
+            data = files.prg.read_bytes()[2 + start - 0x0801:]
+            out = cruncher.expand(cruncher.decode(data, "grey"))
+            self.assertEqual(out, [f.tobytes() for f in w.result.cells])
+            self.assertIn("END_MODE   = 1", files.player_asm.read_text())
+        w.set_packer("nibble")                   # grey is not possible any more
+        self.assertEqual(w.colours(), "bw")
+        self.assertEqual(w.result.settings.packer, "nibble")
+        w.close()
+
     def test_memory_warning_and_fit(self):
         from anim8or.core import packer
         w = self.make_window()

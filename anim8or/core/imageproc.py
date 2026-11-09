@@ -199,3 +199,72 @@ def preview_adjusted(preview: Image.Image, adj: Adjustments) -> Image.Image:
     if adj.invert:
         x = 255.0 - x
     return Image.fromarray(np.round(x).astype(np.uint8), "RGB")
+
+
+# ---------------------------------------------------------------------------
+# grey levels and the 16 C64 colours (only with the cruncher)
+# ---------------------------------------------------------------------------
+
+# The C64 palette ("Colodore" by pepto, close to a real PAL C64).
+C64_PALETTE = np.array([
+    (0x00, 0x00, 0x00),   # 0  black
+    (0xFF, 0xFF, 0xFF),   # 1  white
+    (0x81, 0x33, 0x38),   # 2  red
+    (0x75, 0xCE, 0xC8),   # 3  cyan
+    (0x8E, 0x3C, 0x97),   # 4  purple
+    (0x56, 0xAC, 0x4D),   # 5  green
+    (0x2E, 0x2C, 0x9B),   # 6  blue
+    (0xED, 0xF1, 0x71),   # 7  yellow
+    (0x8E, 0x50, 0x29),   # 8  orange
+    (0x55, 0x38, 0x00),   # 9  brown
+    (0xC4, 0x6C, 0x71),   # 10 light red
+    (0x4A, 0x4A, 0x4A),   # 11 dark grey
+    (0x7B, 0x7B, 0x7B),   # 12 grey
+    (0xA9, 0xFF, 0x9F),   # 13 light green
+    (0x70, 0x6D, 0xEB),   # 14 light blue
+    (0xB2, 0xB2, 0xB2),   # 15 light grey
+], dtype=np.float64)
+
+# Grey mode: symbol 0..4 -> C64 colour, and the brightness of each level.
+GREY_COLOURS = (0, 11, 12, 15, 1)
+GREY_LEVELS = np.array([0.0, 74.0, 123.0, 178.0, 255.0])
+
+
+def auto_levels(grey: np.ndarray) -> np.ndarray:
+    """Stretch the brightness so that 1 % of the values are black and 1 % white."""
+    lo, hi = np.percentile(grey, [1.0, 99.0]) if grey.size else (0.0, 255.0)
+    if hi - lo < 1.0:
+        return grey
+    return np.clip((grey - lo) * (255.0 / (hi - lo)), 0.0, 255.0)
+
+
+def to_grey_symbols(grey: np.ndarray) -> np.ndarray:
+    """Brightness 0..255 -> grey symbol 0..4 (nearest of the five C64 grey levels)."""
+    mids = (GREY_LEVELS[1:] + GREY_LEVELS[:-1]) / 2.0
+    return np.searchsorted(mids, grey, side="right").astype(np.uint8)
+
+
+def to_colour_symbols(rgb: np.ndarray, adj: Adjustments) -> np.ndarray:
+    """Adjusted RGB -> the nearest of the 16 C64 colours (symbol = colour number).
+
+    The distance weighs the channels like the eye does ("redmean" formula).
+    """
+    x = apply_colour(rgb, adj)
+    if adj.invert:
+        x = 255.0 - x
+    flat = x.reshape(-1, 3)
+    pal = C64_PALETTE
+    rmean = (flat[:, None, 0] + pal[None, :, 0]) / 2.0
+    d = flat[:, None, :] - pal[None, :, :]
+    dist = ((512.0 + rmean) * d[..., 0] ** 2 / 256.0 + 4.0 * d[..., 1] ** 2
+            + (767.0 - rmean) * d[..., 2] ** 2 / 256.0)
+    return dist.argmin(axis=1).astype(np.uint8).reshape(rgb.shape[:-1])
+
+
+def symbols_to_rgb(symbols: np.ndarray, colours: str) -> np.ndarray:
+    """Grey or colour symbols (25, 40) -> RGB picture (25, 40, 3) uint8 for the preview."""
+    if colours == "grey":
+        idx = np.array(GREY_COLOURS, np.uint8)[symbols]
+    else:
+        idx = symbols
+    return C64_PALETTE[idx].astype(np.uint8)

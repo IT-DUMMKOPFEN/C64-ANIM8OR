@@ -10,7 +10,10 @@ loop. Every C64 text character becomes one "pixel", so the picture is
 
 The data packer is an **in-house development**: a nibble-based run-length
 format with frame-to-frame commands, designed for this tool and unpacked by the
-C64 in real time.
+C64 in real time. In addition there is the **ACX cruncher**, an LZ cruncher made
+for video that uses the previous frame as its dictionary (also shifted, for
+motion): the data is usually 35–65 % of the nibble packer's size, and it makes
+**grey** and **16-colour** animations possible.
 
 ## Features
 
@@ -20,6 +23,10 @@ C64 in real time.
   invert, threshold by hand or **automatic**
 - **Quality:** full blocks (40 × 25, data format v3) or quarter blocks
   (80 × 50, data format v4; sharper, about 2.5–4.5× the memory)
+- **Packer:** the ANIM8OR nibble packer or the **ACX cruncher** (much smaller)
+- **Colours** (ACX cruncher): black/white, **grey** (black, 3 greys, white) or
+  **16 colours** – one colour per character cell, flicker-free via bitmap mode
+- **End of the film** (ACX cruncher): loop forever or ask *PLAY AGAIN? (Y/N)*
 - **3–25 frames per second** (a warning appears from 12 fps, 10 fps with
   quarter blocks), start/end range
 - **Side-by-side preview** of source and C64 result at the chosen frame rate
@@ -66,6 +73,8 @@ Python 3.10 or newer.
 | `anim8or/ui/` | the Qt user interface, help and info pages |
 | `anim8or/resources/player_template.asm` | the C64 player (ACME source, commented step by step) |
 | `anim8or/resources/player_quarter_template.asm` | the C64 player for quarter blocks |
+| `anim8or/core/cruncher.py` | the ACX cruncher and its reference decruncher |
+| `anim8or/resources/player_acx_template.asm` | the C64 player for ACX data (all four modes) |
 | `anim8or/resources/player*.bin` | the players assembled once (`tools/build_player.py`) |
 | `tests/` | unit tests, ACME comparison, 6502 emulator test, UI test |
 | `packaging/` | PyInstaller description, icons, AppImage files |

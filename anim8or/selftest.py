@@ -73,6 +73,19 @@ def run(argv: list[str]) -> int:
             "quarter-block PRG data check failed"
         log(f"GIF -> PRG (quarter blocks) ok: {win.result.frames} frames, {len(data)} bytes")
         win.set_quality("full")
+        from .core import cruncher, prg as prgmod
+        for mode in ("bw", "colour"):
+            win.set_packer("acx")
+            win.set_colours(mode)
+            files = win.export_to(Path(d) / "out", f"selftest_acx_{mode}")
+            assert files is not None, f"ACX export failed ({mode})"
+            start = prgmod.data_start(prgmod.player_key(crunch_mode=mode))
+            data = files.prg.read_bytes()[2 + start - 0x0801:]
+            frames = cruncher.expand(cruncher.decode(data, mode))
+            assert frames == [f.tobytes() for f in win.result.cells], f"ACX check failed ({mode})"
+            log(f"GIF -> PRG (ACX cruncher, {mode}) ok: {win.result.frames} frames, {len(data)} bytes")
+        win.set_colours("bw")
+        win.set_packer("nibble")
         videos = [a for a in argv[1:] if not a.startswith("-")]
         for v in videos:
             win.open_file(v)
