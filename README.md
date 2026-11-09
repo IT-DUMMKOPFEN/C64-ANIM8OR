@@ -27,6 +27,10 @@ motion): the data is usually 35–65 % of the nibble packer's size, and it makes
 - **Colours** (ACX cruncher): black/white, **grey** (black, 3 greys, white) or
   **16 colours** – one colour per character cell, flicker-free via bitmap mode
 - **End of the film** (ACX cruncher): loop forever or ask *PLAY AGAIN? (Y/N)*
+- **EasyFlash cartridge** (`.crt`, 1 MB for the animation): plays at power-on,
+  with ACME source and data as separate files
+- **Sound** on the cartridge: the video's sound as 4-bit samples (4, 6 or
+  8 kHz) through the SID volume, in step with the picture
 - **3–25 frames per second** (a warning appears from 12 fps, 10 fps with
   quarter blocks), start/end range
 - **Side-by-side preview** of source and C64 result at the chosen frame rate
@@ -74,7 +78,9 @@ Python 3.10 or newer.
 | `anim8or/resources/player_template.asm` | the C64 player (ACME source, commented step by step) |
 | `anim8or/resources/player_quarter_template.asm` | the C64 player for quarter blocks |
 | `anim8or/core/cruncher.py` | the ACX cruncher and its reference decruncher |
-| `anim8or/resources/player_acx_template.asm` | the C64 player for ACX data (all four modes) |
+| `anim8or/resources/player_acx_template.asm` | the C64 player for ACX data (all modes, .prg and EasyFlash, sound) |
+| `anim8or/resources/easyflash_template.asm` | the EasyFlash cartridge: CRT header, start code, data banks |
+| `anim8or/core/easyflash.py`, `audio.py` | cartridge stream and image, sound import and 4-bit samples |
 | `anim8or/resources/player*.bin` | the players assembled once (`tools/build_player.py`) |
 | `tests/` | unit tests, ACME comparison, 6502 emulator test, UI test |
 | `packaging/` | PyInstaller description, icons, AppImage files |

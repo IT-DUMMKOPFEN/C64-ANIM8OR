@@ -6,7 +6,7 @@ from dataclasses import dataclass, field, replace
 
 import numpy as np
 
-from . import cruncher, packer
+from . import audio, cruncher, easyflash, packer
 from .imageproc import (Adjustments, auto_levels, otsu_threshold, quarter_symbols, to_bits,
                         to_colour_symbols, to_grey, to_grey_symbols)
 from .video import SourceClip
@@ -27,8 +27,10 @@ FPS_WARN = {"full": 12, "quarter": 10}
 FPS_WARN_ACX = {"full": 16, "quarter": 13, "grey": 13, "colour": 13}
 
 
-def fps_warn(packer_name: str, mode_key: str) -> int:
+def fps_warn(packer_name: str, mode_key: str, sound: str = "off") -> int:
     """From this frame rate on the app warns. mode_key: full, quarter, grey, colour."""
+    if sound in FPS_WARN_SOUND:
+        return FPS_WARN_SOUND[sound]["full" if mode_key == "full" else "other"]
     if packer_name == "acx":
         return FPS_WARN_ACX[mode_key]
     return FPS_WARN[mode_key]
@@ -46,6 +48,18 @@ DEFAULT_COLOURS = "bw"
 
 
 
+# Output: "prg" = a single program, "easyflash" = an EasyFlash cartridge (.crt,
+# about 1 MB, ACX cruncher only). Sound only on the cartridge.
+TARGETS = ("prg", "easyflash")
+DEFAULT_TARGET = "prg"
+SOUNDS = ("off",) + tuple(audio.RATES)
+DEFAULT_SOUND = "off"
+# With sound the C64 has less time for the picture: the frame rate from which
+# the app warns, per sample rate (measured on the emulated 6502 with fast videos).
+FPS_WARN_SOUND = {"4k": {"full": 13, "other": 13}, "6k": {"full": 13, "other": 11},
+                  "8k": {"full": 13, "other": 9}}
+
+
 @dataclass
 class Settings:
     fps: int = DEFAULT_FPS
@@ -55,13 +69,25 @@ class Settings:
     quality: str = DEFAULT_QUALITY        # "full" or "quarter"
     packer: str = DEFAULT_PACKER          # "nibble" or "acx"
     colours: str = DEFAULT_COLOURS        # "bw", "grey" or "colour"
+    target: str = DEFAULT_TARGET          # "prg" or "easyflash"
+    sound: str = DEFAULT_SOUND            # "off", "4k", "6k", "8k" (EasyFlash only)
 
     def __post_init__(self):
         if self.packer not in PACKERS or self.colours not in COLOUR_MODES \
-                or self.quality not in QUALITIES:
+                or self.quality not in QUALITIES or self.target not in TARGETS \
+                or self.sound not in SOUNDS:
             raise ValueError("bad settings")
         if self.colours != "bw" and (self.packer != "acx" or self.quality != "full"):
             raise ValueError("grey and colour need the cruncher and full blocks")
+        if self.target == "easyflash" and self.packer != "acx":
+            raise ValueError("the EasyFlash cartridge needs the ACX cruncher")
+        if self.sound != "off" and self.target != "easyflash":
+            raise ValueError("sound only on the EasyFlash cartridge")
+
+    @property
+    def period(self) -> int | None:
+        """Timer period of the sound in cycles, or None."""
+        return audio.RATES.get(self.sound)
 
     @property
     def quarter(self) -> bool:
@@ -92,6 +118,8 @@ class Result:
     threshold: int               # threshold actually used (black/white only)
     data: bytes                  # packed data (nibble format v3 / v4, or ACX)
     stats: object                # packer.PackStats or cruncher.CrunchStats
+    sound_bytes: int = 0         # EasyFlash: bytes of samples in the data
+    sound_note: str = ""         # why there is no sound (e.g. the file has none)
 
     @property
     def quarter(self) -> bool:
@@ -124,8 +152,10 @@ class Result:
 
 
 def data_limit(s: Settings) -> int:
-    """Bytes available for the data in a single .prg."""
+    """Bytes available for the data (single .prg or EasyFlash cartridge)."""
     from . import prg
+    if s.target == "easyflash":
+        return easyflash.DATA_LIMIT
     if s.packer == "nibble":
         return packer.DATA_LIMIT
     return prg.data_limit(prg.player_key(crunch_mode=s.crunch_mode))
@@ -197,11 +227,51 @@ def _frame_for(p, s: Settings, f: np.ndarray):
     return cells_of(f, s.quarter) if s.packer == "acx" else _rows(f, s.quarter)
 
 
+_sound_cache: dict = {}
+
+
+def sound_for(clip: SourceClip, s: Settings, ticks: int) -> bytes | None:
+    """The packed 4-bit samples for the animation, or None (no sound wanted / none in the file)."""
+    if s.sound == "off" or not getattr(clip, "has_audio", False) or ticks == 0:
+        return None
+    start, _ = effective_range(clip, s)
+    key = (clip.path, round(start, 4), ticks, s.fps, s.period)
+    if key not in _sound_cache:
+        if len(_sound_cache) > 4:
+            _sound_cache.clear()
+        _sound_cache[key] = audio.prepare(clip.path, start, ticks, s.fps, s.period)
+    return _sound_cache[key]
+
+
 def convert(clip: SourceClip, s: Settings) -> Result:
     idx, bits, threshold = frames_bits(clip, s)
+    note = ""
+    snd = None
+    if s.target == "easyflash" and s.sound != "off":
+        if getattr(clip, "has_audio", False):
+            try:
+                snd = sound_for(clip, s, len(bits))
+            except audio.AudioError as e:
+                note = str(e)
+        else:
+            note = "The file has no sound."
+    if snd is not None:
+        cells = list(cells_of(bits, s.quarter).reshape(len(bits), -1))
+        st = easyflash.sound_stream(cells, s.crunch_mode, s.fps, snd, s.period)
+        stats = cruncher.CrunchStats(frames=st.frames)
+        return Result(settings=s.copy(), indices=idx, bits=bits, threshold=threshold,
+                      data=st.data, stats=stats, sound_bytes=st.audio_bytes)
     data, stats = pack_frames(s, bits)
     return Result(settings=s.copy(), indices=idx, bits=bits, threshold=threshold,
-                  data=data, stats=stats)
+                  data=data, stats=stats, sound_note=note)
+
+
+def _sound_bytes_per_frame(clip: SourceClip, s: Settings) -> float:
+    """Estimated stream bytes of sound per animation frame (EasyFlash with sound)."""
+    if s.target != "easyflash" or s.sound == "off" or not getattr(clip, "has_audio", False):
+        return 0.0
+    spt = audio.tick_cycles(s.fps) / s.period            # samples per tick
+    return spt / 2 * (1 + 2 / 256) + 2                    # + record bytes and frame tag
 
 
 def fit_by_shortening(clip: SourceClip, s: Settings, limit: int | None = None) -> Settings | None:
@@ -209,12 +279,20 @@ def fit_by_shortening(clip: SourceClip, s: Settings, limit: int | None = None) -
     limit = data_limit(s) if limit is None else limit
     idx, bits, _ = frames_bits(clip, s)
     p = new_packer(s)
+    extra = _sound_bytes_per_frame(clip, s)
     n = 0
     for f in bits:
         p.add_frame(_frame_for(p, s, f))
-        if p.size_if_finished() > limit:
+        if p.size_if_finished() + extra * (n + 1) > limit:
             break
         n += 1
+    while n > 0:                     # check the real size (sound streams) and step back
+        trial = s.copy()
+        start, _ = effective_range(clip, s)
+        trial.end = start + n / s.fps
+        if extra == 0 or convert(clip, trial).size <= limit:
+            break
+        n = max(0, int(n * 0.98))
     if n == 0:
         return None
     start, _ = effective_range(clip, s)
@@ -231,12 +309,13 @@ def fit_by_lower_fps(clip: SourceClip, s: Settings, limit: int | None = None) ->
         trial.fps = fps
         idx, bits, _ = frames_bits(clip, trial)
         p = new_packer(s)
+        extra = _sound_bytes_per_frame(clip, trial)
         fits = True
-        for f in bits:
+        for k, f in enumerate(bits):
             p.add_frame(_frame_for(p, s, f))
-            if p.size_if_finished() > limit:
+            if p.size_if_finished() + extra * (k + 1) > limit:
                 fits = False
                 break
-        if fits:
+        if fits and (extra == 0 or convert(clip, trial).size <= limit):
             return trial
     return None

@@ -78,6 +78,8 @@ END_MODE   = @ENDMODE@          ; at the end: 0 = start again, 1 = ask PLAY AGAI
 MODE       = @MODE@          ; 0 = black/white, 1 = quarter blocks, 2 = grey, 3 = colour
                         ; (must match the data - set by C64-ANIM8OR)
 ZP         = $02        ; first of 16 zero-page bytes used by the player
+TARGET     = @TARGET@          ; 0 = program (.prg), 1 = EasyFlash cartridge (.crt)
+AUDIO      = @AUDIO@          ; 1 = with sound (EasyFlash only): 4-bit samples via $d418
 
 !if FPS < 1 or FPS > VSYNC_HZ {
     !error "FPS must be between 1 and VSYNC_HZ"
@@ -86,8 +88,14 @@ ZP         = $02        ; first of 16 zero-page bytes used by the player
     !error "MODE must be 0..3"
 }
 
+!if AUDIO and TARGET = 0 {
+    !error "sound is only available on the EasyFlash cartridge"
+}
+
 !cpu 6510
+!if TARGET = 0 {
 !to "@PRG_FILE@", cbm
+}
 
 
 ; =============================================================================
@@ -130,6 +138,27 @@ DATA_END   = $d000
 !if MODE = MODE_COLOUR  { LIT_BITS = 4 }
 
 CELLS       = 1000
+TARGET_PRG  = 0
+TARGET_EF   = 1
+!if TARGET = TARGET_EF {
+PORT01      = $37       ; 16K cartridge mode: ROML $8000, ROMH $a000, KERNAL
+EF_BANK     = $de00     ; EasyFlash bank register
+EF_CONTROL  = $de02     ; EasyFlash control: $07 = 16K mode, $04 = off
+DATA_BANK   = 1         ; the data starts in bank 1 at $8000
+} else {
+PORT01      = $36       ; BASIC ROM off (RAM at $a000), KERNAL and I/O on
+}
+!if AUDIO {
+RING        = $2000     ; ring buffer for the samples: $2000-$3fff
+RING_END    = $4000
+RING_PAGES  = (RING_END - RING) / 256
+hinib       = $4000     ; 256 bytes: x >> 4   (made at the start)
+lonib       = $4100     ; 256 bytes: x & 15
+REC_END     = 0         ; the records of a stream with sound (see STEP 11)
+REC_FRAME   = 1
+REC_AUDIO   = 2
+REC_START   = 3
+}
 RASTER_LINE = 251
 KERNAL_IRQ_EXIT = $ea81
 
@@ -148,6 +177,7 @@ tmp     = ZP + 11       ; 1
 kpar    = ZP + 12       ; 1: Exp-Golomb order of this frame
 ctx     = ZP + 13       ; 1: kind of the token before
 cnt     = ZP + 14       ; 2: literal counter
+wp      = ZP + 16       ; 2: sound: write pointer into the ring (low byte 0, Y = offset)
 
 ; ---- GETBIT: the next bit into the carry (changes A) ---------------------------
 ; Used inline in the fast paths (a JSR/RTS pair would cost 12 cycles per bit).
@@ -165,7 +195,9 @@ cnt     = ZP + 14       ; 2: literal counter
 ; STEP 2 - THE BASIC LINE   2026 SYS2061
 ; =============================================================================
 
+!if TARGET = TARGET_PRG {
 * = $0801
+}
         !word basic_end
         !word 2026
         !byte $9e
@@ -181,8 +213,10 @@ basic_end:
 
 start:                                  ; = $080d
         sei
-        lda #$36                        ; BASIC ROM off, KERNAL and I/O on
-        sta $01
+        lda #$2f
+        sta $00                         ; processor port: the usual directions
+        lda #PORT01                     ; PRG: BASIC ROM off, KERNAL and I/O on
+        sta $01                         ; EasyFlash: cartridge ROM, KERNAL, I/O
         lda #$7f                        ; CIA interrupts off
         sta $dc0d
         sta $dd0d
@@ -258,6 +292,7 @@ start:                                  ; = $080d
         sta shown
         sta hold
         sta ticks
+        sta debt
         lda #VSYNC_HZ - FPS             ; the first frame is shown at once
         sta acc
         jsr rewind                      ; read pointer = first data byte
@@ -272,17 +307,39 @@ start:                                  ; = $080d
         lda $d011
         and #$7f
         sta $d011
-        lda #$01
-        sta $d01a
-        sta $d019
-        cli
+        lda #0
+        sta started
+!if AUDIO {
+        jsr sound_init                  ; STEP 11; the interrupts start later
+}                                       ; with the record START
+        cli                             ; (the raster interrupt is not on yet)
 
 
 ; =============================================================================
 ; STEP 4 - THE MAIN LOOP
 ; =============================================================================
 !zone mainloop
+!if AUDIO {
+; With sound the data is a sequence of records (STEP 11): frames, sample
+; blocks, START and END. A frame waits for the hidden screen, a sample block
+; for space in the ring buffer - that keeps picture and sound in step.
 mainloop:
+        jsr getbyte                     ; the record type
+        cmp #REC_AUDIO
+        bne +
+        jsr samples                     ; STEP 11
+        jmp mainloop
++       cmp #REC_FRAME
+        beq nextframe
+        cmp #REC_START
+        bne +
+        jsr sound_start                 ; STEP 11: raster IRQ and sample NMI on
+        jmp mainloop
++       jmp the_end                     ; REC_END
+nextframe:
+} else {
+mainloop:
+}
 -       lda ready                       ; wait until the hidden screen is free
         bne -
         lda shown                       ; hidden screen = destination
@@ -295,8 +352,18 @@ mainloop:
         sta dst
         jsr frame                       ; decrunch one frame (C = 1: END)
         bcs .end
+!if AUDIO {
+        lda #$80                        ; frames end on a byte boundary:
+        sta bitbuf                      ; drop the rest of the bit buffer
+}
         lda #1
         sta ready                       ; the interrupt may show it now
+!if AUDIO = 0 {
+        lda started                     ; the clock starts when the first
+        bne +                           ; frame is ready
+        jsr irq_on
++
+}
         jmp mainloop
 .end:   jmp the_end                     ; STEP 8
 
@@ -501,26 +568,52 @@ frame:
 ; carry. Changes A only.
 !zone refill
 refill:
-rdptr = * + 1
-        lda anim_start                  ; (address changed by the code)
-        inc rdptr
-        bne +
-        inc rdptr+1
-+       sec
+        jsr getbyte
+        sec
         rol                             ; carry = top bit, marker into bit 0
         sta bitbuf
         rts
 
-; ---- 6.2  rewind: read from the first data byte again -------------------------
-rewind: lda #<anim_start
-        sta rdptr
-        lda #>anim_start
+; ---- 6.2  getbyte: the next data byte in A. Changes A only. -------------------
+; EasyFlash: the data is read from the cartridge ROM at $8000-$bfff; at
+; $c000 the next bank is switched in and reading continues at $8000.
+!zone getbyte
+getbyte:
+rdptr = * + 1
+        lda DATA_ADDR                   ; (address changed by the code)
+        inc rdptr
+        beq .page
+        rts
+.page:  inc rdptr+1
+!if TARGET = TARGET_EF {
+        pha
+        lda rdptr+1
+        cmp #$c0
+        bne +
+        lda #$80
         sta rdptr+1
+        inc bank
+        lda bank
+        sta EF_BANK
++       pla
+}
+        rts
+
+; ---- 6.3  rewind: read from the first data byte again -------------------------
+rewind: lda #<DATA_ADDR
+        sta rdptr
+        lda #>DATA_ADDR
+        sta rdptr+1
+!if TARGET = TARGET_EF {
+        lda #DATA_BANK
+        sta bank
+        sta EF_BANK
+}
         lda #$80                        ; empty bit buffer (marker only)
         sta bitbuf
         rts
 
-; ---- 6.3  bits: X bits (0..7) as a number in A. X = 0 at the end. ------------
+; ---- 6.4  bits: X bits (0..7) as a number in A. X = 0 at the end. ------------
 !zone bits
 bits:   lda #0
         sta tmp
@@ -533,7 +626,7 @@ bits:   lda #0
 +       lda tmp
         rts
 
-; ---- 6.4  gamma: an interlaced Elias gamma number into num (16 bit) ----------
+; ---- 6.5  gamma: an interlaced Elias gamma number into num (16 bit) ----------
 !zone gamma
 gamma:  lda #1
         sta num
@@ -547,7 +640,7 @@ gamma:  lda #1
         jmp .loop
 .done:  rts
 
-; ---- 6.5  copy: len cells from (cp) to (dst), dst moves on --------------------
+; ---- 6.6  copy: len cells from (cp) to (dst), dst moves on --------------------
 ; Copies upwards one cell after the other, so a MATCH may overlap itself
 ; (o = 1 repeats the last cell).
 !zone copy
@@ -582,39 +675,70 @@ copy:   ldy #0
 ; STEP 7 - THE RASTER INTERRUPT (once per video frame, raster line 251)
 ; =============================================================================
 !zone irq
+; Every animation tick a new frame is due - unless the frame on screen has
+; extra ticks (hold). If the next frame is not decrunched in time, the tick
+; is counted as "debt": the late frame is shown at the very next interrupt
+; and stays shorter, so the film keeps its real time (important with sound).
 irq:    lda #$01
         sta $d019                       ; acknowledge
         lda acc                         ; acc += FPS
         clc
         adc #FPS
         cmp #VSYNC_HZ
-        bcc .store                      ; no tick yet
-        inc ticks                       ; a tick is due (carry stays set)
-        ldx hold
-        beq .nohold
-        dec hold                        ; the picture stays one more tick
-        sbc #VSYNC_HZ
-        jmp .store
-.nohold:
-        ldx ready
-        bne .switch
-        lda #VSYNC_HZ - FPS             ; next frame not ready: try again
-        jmp .store                      ; at the next interrupt
-.switch:
-        sbc #VSYNC_HZ
+        bcc .between                    ; no tick in this video frame
+        sbc #VSYNC_HZ                   ; (carry is set)
         sta acc
-        lda shown
+        inc ticks                       ; a tick is due
+        lda hold
+        beq .due
+        dec hold                        ; the picture stays one more tick
+        jmp KERNAL_IRQ_EXIT
+.due:   inc debt                        ; the next frame is due now
+        bne +
+        dec debt                        ; (at most 255)
++       lda ready
+        bne show
+        jmp KERNAL_IRQ_EXIT
+.between:
+        sta acc
+        lda debt                        ; a late frame: show it at once
+        beq +
+        lda ready
+        bne show
++       jmp KERNAL_IRQ_EXIT
+
+; ---- irq_on: the raster interrupt starts the clock -----------------------------
+irq_on: lda #1
+        sta started
+        sta $d01a
+        sta $d019
+        rts
+
+; ---- show: switch to the hidden screen; hold = its ticks - debt --------------
+show:   lda shown
         eor #1
         sta shown
         tax
         lda d018tab,x
         sta $d018                       ; show the new frame
-        lda nextextra
-        sta hold                        ; its extra ticks
         lda #0
         sta ready
+        ldx debt                        ; ticks already used up = debt - 1
+        dex                             ; extra ticks left = nextextra - (debt - 1)
+        stx debt
+        lda nextextra
+        sec
+        sbc debt
+        bcc .late
+        sta hold
+        lda #0
+        sta debt
         jmp KERNAL_IRQ_EXIT
-.store: sta acc
+.late:  eor #$ff                        ; still late: carry the rest over
+        adc #1
+        sta debt
+        lda #0
+        sta hold
         jmp KERNAL_IRQ_EXIT
 
 
@@ -626,7 +750,7 @@ irq:    lda #$01
 ; speed. In the text modes it goes behind screen B, at $1000; the animation
 ; data follows directly behind it.
 !if BITMAP = 0 {
-* = $1000
+        !fill $1000 - *, 0
 }
 
 ; =============================================================================
@@ -634,14 +758,15 @@ irq:    lda #$01
 ; =============================================================================
 !zone the_end
 the_end:
+!if AUDIO = 0 {
         lda endmode
         bne .ask
 ; ---- endless loop: start again with the first frame -----------------------------
         jsr rewind
         jmp mainloop
-
-; ---- wait until the last frame has been on screen for its whole time --------
 .ask:
+}
+; ---- wait until the last frame has been on screen for its whole time --------
 -       lda ready
         bne -
 -       lda hold
@@ -649,6 +774,13 @@ the_end:
         lda ticks
 -       cmp ticks
         beq -
+!if AUDIO {
+        jsr sound_end                   ; STEP 11: play the rest, then silence
+        lda endmode
+        bne +
+        jmp start                       ; endless: everything again
++
+}
 
 ; ---- show the question on a normal text screen --------------------------------
         sei
@@ -705,7 +837,12 @@ the_end:
         beq .no
         jmp .wait
 .yes:   jmp start                       ; play everything again
-.no:    lda #$37                        ; all ROMs on, then a reset
+.no:
+!if TARGET = TARGET_EF {
+        lda #$04                        ; EasyFlash off, so BASIC starts
+        sta EF_CONTROL
+}
+        lda #$37                        ; all ROMs on, then a reset
         sta $01
         jmp ($fffc)
 
@@ -742,16 +879,194 @@ hold:      !byte 0      ; extra ticks left for the frame on screen
 nextextra: !byte 0      ; extra ticks of the frame in the hidden screen
 ticks:     !byte 0      ; counts every animation tick
 endmode:   !byte END_MODE ; 0 = start again, 1 = ask PLAY AGAIN? (Y/N)
+started:   !byte 0      ; 1 = the raster interrupt (the clock) runs
+debt:      !byte 0      ; ticks that were due while the next frame was not ready
+!if TARGET = TARGET_EF {
+bank:      !byte 0      ; EasyFlash bank of the read pointer
+}
+
+!if AUDIO {
+; =============================================================================
+; STEP 11 - SOUND: 4-BIT SAMPLES THROUGH THE VOLUME REGISTER
+; =============================================================================
+; All three voices output a constant level (test bit + pulse waveform, gate
+; on, sustain 15). The master volume ($d418 bits 0-3) scales this level, so
+; writing a sample 0..15 to $d418 plays it - loud on the 6581 and the 8580.
+; Two samples are stored in one byte (high nibble first). The main loop
+; unpacks them into the ring buffer; a CIA 2 timer NMI plays one sample from
+; the ring per period (timer_lo/hi = cycles - 1).
+!zone sound
+sound_init:
+        lda #<nmi
+        sta $0318
+        lda #>nmi
+        sta $0319
+        lda #0
+        sta $dd0e                       ; timer A stopped
+        ldx #$18
+-       sta $d400,x                     ; SID silent
+        dex
+        bpl -
+        lda #$f0
+        sta $d406                       ; sustain 15, release 0
+        sta $d40d
+        sta $d414
+        lda #$49                        ; pulse + test bit + gate:
+        sta $d404                       ; a constant level on every voice
+        sta $d40b
+        sta $d412
+        lda #8                          ; the middle level (silence)
+        sta $d418
+        ldx #0                          ; fill the ring with silence
+        lda #>RING
+        sta cp+1
+        lda #0
+        sta cp
+        lda #8
+        ldy #0
+-       sta (cp),y
+        iny
+        bne -
+        inc cp+1
+        ldx cp+1
+        cpx #>RING_END
+        bne -
+        lda #<RING
+        sta nmird
+        sta wrlo
+        sta wp
+        lda #>RING
+        sta nmird+1
+        sta wp+1
+        ldx #0                          ; the nibble tables
+-       txa
+        lsr
+        lsr
+        lsr
+        lsr
+        sta hinib,x
+        txa
+        and #$0f
+        sta lonib,x
+        inx
+        bne -
+        rts
+
+; ---- START: raster interrupt and sample timer on (after the first frame) ----
+sound_start:
+        sei
+        lda timer_lo
+        sta $dd04
+        lda timer_hi
+        sta $dd05
+        lda #$81                        ; timer A underflow -> NMI
+        sta $dd0d
+        lda #$11                        ; start, continuous, load the latch
+        sta $dd0e
+        jsr irq_on                      ; raster interrupt on
+        cli
+        rts
+
+; ---- AUDIO record: n bytes (0 = 256) = 2n samples into the ring --------------
+; Each byte is split with two tables (high / low nibble) and written with
+; (wp),Y; Y is the low byte of the write position, wp+1 its page.
+samples:
+        jsr getbyte
+        sta cnt
+-       lda nmird+1                     ; wait for 3 free pages:
+        sec                             ; (read page - write page - 1) & 31
+        sbc wp+1
+        sec
+        sbc #1
+        and #RING_PAGES - 1
+        cmp #3
+        bcc -
+        ldy wrlo
+.next:  jsr getbyte
+        tax
+        lda hinib,x
+        sta (wp),y
+        iny
+        lda lonib,x
+        sta (wp),y
+        iny
+        bne +
+        inc wp+1                        ; next page of the ring
+        lda wp+1
+        cmp #>RING_END
+        bne +
+        lda #>RING
+        sta wp+1
++       dec cnt
+        bne .next
+        sty wrlo
+        rts
+
+; ---- the NMI: one sample per timer period -------------------------------------
+; The KERNAL's NMI entry ($fe43: SEI, JMP ($0318)) brings us here.
+nmi:    pha
+nmird = * + 1
+        lda RING                        ; (address changed by the code)
+        sta $d418
+        inc nmird
+        bne +
+        inc nmird+1
+        lda nmird+1
+        cmp #>RING_END
+        bne +
+        lda #>RING
+        sta nmird+1
++       lda $dd0d                       ; acknowledge the timer
+        pla
+        rti
+
+; ---- end of the film: wait until the ring is played, then silence -----------
+sound_end:
+-       lda nmird                       ; the NMI has reached the write pointer?
+        cmp wrlo
+        bne -
+        lda nmird+1
+        cmp wp+1
+        bne -
+        lda #$7f
+        sta $dd0d                       ; no more NMIs
+        lda $dd0d
+        lda #0
+        sta $dd0e
+        sta $d404                       ; voices off
+        sta $d40b
+        sta $d412
+        lda #15
+        sta $d418
+        rts
+
+wrlo:      !byte 0      ; low byte of the ring write position
+timer_lo:  !byte <(@TIMER@ - 1) ; sample period in CPU cycles, minus 1
+timer_hi:  !byte >(@TIMER@ - 1)
+}
+
+player_end:                             ; (the EasyFlash start code copies the
+                                        ; player from $8000 up to here)
 
 ; =============================================================================
 ; STEP 10 - THE ANIMATION DATA
 ; =============================================================================
+!if TARGET = TARGET_PRG {
 ; The data follows the player directly (the start address is in the
 ; comment at the top of the data file).
 anim_start:
         !source "@DATA_FILE@"
 anim_end:
+DATA_ADDR = anim_start
 
 !if anim_end > DATA_END {
     !error "animation data too large for this player. Use 'Fit to memory'."
+}
+} else {
+; EasyFlash: the data is in the cartridge, from bank 1 at $8000 (see the
+; cartridge file that includes this player).
+DATA_ADDR = $8000
+!if player_end > $2000 {
+    !error "the EasyFlash player must end below $2000"
+}
 }

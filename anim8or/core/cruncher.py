@@ -586,3 +586,107 @@ def expand(decoded: Sequence[tuple[bytes, int]]) -> list[bytes]:
     for f, t in decoded:
         out += [f] * t
     return out
+
+
+# ---------------------------------------------------------------------------
+# frames on byte boundaries (for streams that mix frames with other records)
+# ---------------------------------------------------------------------------
+
+def crunch_frames(frames: Iterable, mode: str = "bw") -> list[tuple[bytes, int]]:
+    """Crunch every frame into its own bytes: [(frame bytes, ticks), ...].
+
+    Equal consecutive frames only make a frame stay longer (up to MAX_TICKS
+    ticks). Every frame is a complete header + tokens bit stream, padded with
+    0 bits to a whole byte; the player drops the rest of its bit buffer after
+    a frame. The first frame never uses the previous one.
+    """
+    lit_bits = LIT_BITS[mode]
+    top = SYMBOLS[mode] - 1
+    out: list = []
+    prev = None
+    pending = None
+    ticks = 0
+    k_guess = 0
+
+    def flush():
+        nonlocal prev, k_guess
+        toks, _ = parse_frame(pending, prev, lit_bits, k_guess)
+        k = best_k([t.length for t in toks if t.kind == "prev"])
+        k_guess = k
+        w = BitWriter()
+        w.gamma(ticks + 1)
+        w.value(k, 3)
+        write_tokens(w, toks, lit_bits, k)
+        out.append((w.getvalue(), ticks))
+        prev = pending
+
+    for f in frames:
+        a = np.asarray(f, dtype=np.uint8).reshape(-1)
+        if a.size != CELLS or int(a.max(initial=0)) > top:
+            raise ValueError("bad frame")
+        if pending is not None and np.array_equal(a, pending) and ticks < MAX_TICKS:
+            ticks += 1
+            continue
+        if pending is not None:
+            flush()
+        pending = a
+        ticks = 1
+    if pending is not None:
+        flush()
+    return out
+
+
+def decode_frame(data: bytes, prev: bytes | None, mode: str) -> tuple[bytes, int, int]:
+    """Decode one byte-aligned frame. Returns (frame, ticks, bytes used)."""
+    r = BitReader(data)
+    v = r.gamma()
+    if v < 2:
+        raise DecodeError("not a frame")
+    ticks = v - 1
+    k = r.value(3)
+    lit_bits = LIT_BITS[mode]
+    cur = bytearray(CELLS)
+    p = 0
+    ctx = CTX_OTHER
+    while p < CELLS:
+        if ctx == CTX_OTHER:
+            if r.bit() == 0:
+                kind = "prev"
+            elif r.bit() == 0:
+                kind = "lit"
+            else:
+                kind = "move" if r.bit() else "match"
+        else:
+            if r.bit() == 0:
+                kind = "lit" if ctx == CTX_PREV else "prev"
+            else:
+                kind = "move" if r.bit() else "match"
+        ctx = CTX_OF[kind]
+        if kind == "lit":
+            n = r.gamma()
+            if p + n > CELLS:
+                raise DecodeError("literal run beyond the frame")
+            for _ in range(n):
+                cur[p] = r.value(lit_bits)
+                p += 1
+            continue
+        if kind == "match":
+            o = r.gamma()
+            ln = r.gamma()
+            if o > p or p + ln > CELLS:
+                raise DecodeError("bad MATCH")
+            for _ in range(ln):
+                cur[p] = cur[p - o]
+                p += 1
+            continue
+        if kind == "prev":
+            d = 0
+            ln = (((r.gamma() - 1) << k) | r.value(k)) + 1
+        else:
+            d = unzigzag(r.gamma())
+            ln = r.gamma()
+        if prev is None or p + ln > CELLS or p + d < 0 or p + d + ln > CELLS:
+            raise DecodeError("bad PREV/MOVE")
+        cur[p:p + ln] = prev[p + d:p + d + ln]
+        p += ln
+    return bytes(cur), ticks, r.pos

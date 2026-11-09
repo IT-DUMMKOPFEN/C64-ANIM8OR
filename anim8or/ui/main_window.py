@@ -52,6 +52,11 @@ PACKER_HINT = {
     "acx": "LZ cruncher that copies from the previous frame (also shifted, for motion): "
            "usually 35-65 % of the nibble packer's size. Needed for grey and colour.",
 }
+TARGET_TEXT = {
+    "prg": "Program  (.prg, about 48 KB)",
+    "easyflash": "EasyFlash cartridge  (.crt, about 1 MB)",
+}
+SOUND_TEXT = {"off": "No sound", "4k": "Sound  4 kHz", "6k": "Sound  6 kHz", "8k": "Sound  8 kHz"}
 COLOURS_TEXT = {
     "bw": "Black / white",
     "grey": "Grey  ·  black, 3 greys, white",
@@ -105,6 +110,12 @@ class MainWindow(QMainWindow):
         saved = self.settings_store.value("packer")
         if saved in project.PACKERS:
             self.set_packer(saved)
+        saved = self.settings_store.value("target")
+        if saved in project.TARGETS:
+            self.set_target(saved)
+        saved = self.settings_store.value("sound")
+        if saved in project.SOUNDS:
+            self.set_sound(saved)
         saved = self.settings_store.value("colours")
         if saved in project.COLOUR_MODES:
             self.set_colours(saved)
@@ -235,6 +246,30 @@ class MainWindow(QMainWindow):
         pl = QVBoxLayout(panel)
         pl.setContentsMargins(0, 0, 4, 0)
         pl.setSpacing(4)
+
+        g = QGroupBox("Output")
+        v = QVBoxLayout(g)
+        self.target_combo = QComboBox()
+        for k in project.TARGETS:
+            self.target_combo.addItem(TARGET_TEXT[k], k)
+        self.target_combo.setToolTip("A program for a disk / SD card, or an EasyFlash "
+                                     "cartridge image that plays at power-on (needs the "
+                                     "ACX cruncher)")
+        self.target_combo.currentIndexChanged.connect(self._target_changed)
+        self.sound_combo = QComboBox()
+        for k in project.SOUNDS:
+            self.sound_combo.addItem(SOUND_TEXT[k], k)
+        self.sound_combo.setToolTip("EasyFlash only: the sound of the video as 4-bit samples "
+                                    "(through the SID volume). Higher rates sound better but "
+                                    "use more memory and C64 time.")
+        self.sound_combo.currentIndexChanged.connect(self._sound_changed)
+        self.sound_hint = QLabel("")
+        self.sound_hint.setObjectName("muted")
+        self.sound_hint.setWordWrap(True)
+        v.addWidget(self.target_combo)
+        v.addWidget(self.sound_combo)
+        v.addWidget(self.sound_hint)
+        pl.addWidget(g)
 
         g = QGroupBox("Packer and colours")
         v = QVBoxLayout(g)
@@ -500,7 +535,7 @@ class MainWindow(QMainWindow):
 
     def _set_clip_loaded(self, loaded: bool) -> None:
         for w in (self.play_btn, self.frame_slider, self.quality_combo, self.fps_spin,
-                  self.packer_combo, self.colours_combo,
+                  self.packer_combo, self.colours_combo, self.target_combo,
                   self.start_spin, self.end_spin,
                   self.whole_btn, self.reset_btn, self.fit_btn, self.invert_cb, self.auto_cb,
                   *self.image_sliders):
@@ -520,7 +555,8 @@ class MainWindow(QMainWindow):
             auto_threshold=self.auto_cb.isChecked())
         return project.Settings(fps=self.fps_spin.value(), start=self.start_spin.value(),
                                 end=self.end_spin.value(), adj=adj, quality=self.quality(),
-                                packer=self.packer(), colours=self.colours())
+                                packer=self.packer(), colours=self.colours(),
+                                target=self.target(), sound=self.sound())
 
     def quality(self) -> str:
         return self.quality_combo.currentData() or project.DEFAULT_QUALITY
@@ -540,6 +576,20 @@ class MainWindow(QMainWindow):
     def set_colours(self, colours: str) -> None:
         self.colours_combo.setCurrentIndex(project.COLOUR_MODES.index(colours))
 
+    def target(self) -> str:
+        return self.target_combo.currentData() or project.DEFAULT_TARGET
+
+    def set_target(self, target: str) -> None:
+        self.target_combo.setCurrentIndex(project.TARGETS.index(target))
+
+    def sound(self) -> str:
+        """The sound setting that applies (off unless EasyFlash)."""
+        s = self.sound_combo.currentData() or project.DEFAULT_SOUND
+        return s if self.target() == "easyflash" else "off"
+
+    def set_sound(self, sound: str) -> None:
+        self.sound_combo.setCurrentIndex(project.SOUNDS.index(sound))
+
     def end_mode(self) -> int:
         """1 = ask PLAY AGAIN? (Y/N) at the end (ACX players only)."""
         return 1 if self.ask_cb.isChecked() and self.packer() == "acx" else 0
@@ -552,6 +602,21 @@ class MainWindow(QMainWindow):
         """Enable only the combinations that exist: grey and colour need the cruncher
         and full blocks; the question at the end needs the cruncher."""
         acx = self.packer() == "acx"
+        ef = self.target() == "easyflash"
+        pitem = self.packer_combo.model().item(project.PACKERS.index("nibble"))
+        if pitem is not None:
+            pitem.setEnabled(not ef)
+        has_audio = bool(self.clip is not None and getattr(self.clip, "has_audio", False))
+        self.sound_combo.setEnabled(ef and has_audio)
+        if not ef:
+            self.sound_hint.setText("Sound is possible on the EasyFlash cartridge.")
+        elif self.clip is not None and not has_audio:
+            self.sound_hint.setText("This file has no sound.")
+        elif self.sound() != "off":
+            self.sound_hint.setText("4-bit samples through the SID volume, two per byte "
+                                    f"({self.sound_combo.currentText().split()[-2]} kHz).")
+        else:
+            self.sound_hint.setText("")
         model = self.colours_combo.model()
         for i, k in enumerate(project.COLOUR_MODES):
             item = model.item(i)
@@ -571,9 +636,13 @@ class MainWindow(QMainWindow):
         self.auto_cb.setEnabled(loaded and self.colours() != "colour")
         self.s_threshold.setEnabled(loaded and bw and not self.auto_cb.isChecked())
         self.c64_pane.title.setText(PANE_TITLE[self._mode_key()])
+        self.export_btn.setText("Export ASM + CRT…" if ef else "Export ASM + PRG…")
 
     def apply_settings(self, s: project.Settings) -> None:
         self._updating = True
+        self.set_target(s.target)
+        if s.target == "easyflash":
+            self.set_sound(s.sound)
         self.set_packer(s.packer)
         self.set_colours(s.colours)
         self.set_quality(s.quality)
@@ -625,6 +694,23 @@ class MainWindow(QMainWindow):
         self._fps_warning()
         self._changed()
 
+    def _target_changed(self, *_args) -> None:
+        t = self.target()
+        self.settings_store.setValue("target", t)
+        if t == "easyflash":
+            if self.packer() != "acx":
+                self._updating_combo(lambda: self.set_packer("acx"))
+            self.ask_cb.setChecked(True)            # a cartridge asks at the end
+        self._update_mode_widgets()
+        self._fps_warning()
+        self._changed()
+
+    def _sound_changed(self, *_args) -> None:
+        self.settings_store.setValue("sound", self.sound_combo.currentData())
+        self._update_mode_widgets()
+        self._fps_warning()
+        self._changed()
+
     def _colours_changed(self, *_args) -> None:
         c = self.colours()
         if c != "bw" and self.packer() != "acx":          # e.g. set by code
@@ -647,9 +733,11 @@ class MainWindow(QMainWindow):
 
     def _fps_warning(self) -> None:
         q = self._mode_key()
-        limit = project.fps_warn(self.packer(), q)
+        limit = project.fps_warn(self.packer(), q, self.sound())
         what = {"quarter": "with quarter blocks ", "grey": "in grey ",
                 "colour": "in colour "}.get(q, "")
+        if self.sound() != "off":
+            what += "with sound "
         self.fps_warning.setText(
             f"⚠ {limit} fps or more {what}may be too many frames per second: frames with "
             "lots of detail can take longer than one frame time to decode on the C64, "
@@ -744,6 +832,12 @@ class MainWindow(QMainWindow):
         q = {"bw": "black/white", "quarter": "quarter blocks", "grey": "grey",
              "colour": "16 colours"}[r.settings.crunch_mode]
         pk = "ACX" if r.settings.packer == "acx" else "nibble"
+        if r.settings.target == "easyflash":
+            pk += "  ·  EasyFlash"
+            if r.sound_bytes:
+                pk += f"  ·  sound {r.sound_bytes:,} B"
+            elif r.sound_note:
+                pk += "  ·  no sound"
         rate = f"{r.size / r.duration:,.0f} B/s  ·  " if r.duration else ""
         self.mem_info.setText(f"{r.frames:,} frames  ·  {fmt_time(r.duration)}  ·  "
                               f"{r.settings.fps} fps  ·  {q}  ·  {rate}{pk}")
@@ -886,9 +980,12 @@ class MainWindow(QMainWindow):
                        "lower frame rate.")
             return
         start_dir = self.settings_store.value("export_dir", str(Path.home()))
-        default = Path(start_dir) / (exporter.safe_base_name(self.clip.name) + ".prg")
-        path, _ = QFileDialog.getSaveFileName(self, "Export: choose folder and name", str(default),
-                                              "C64 program (*.prg)")
+        cart = r.settings.target == "easyflash"
+        ext = ".crt" if cart else ".prg"
+        default = Path(start_dir) / (exporter.safe_base_name(self.clip.name) + ext)
+        path, _ = QFileDialog.getSaveFileName(
+            self, "Export: choose folder and name", str(default),
+            "EasyFlash cartridge (*.crt)" if cart else "C64 program (*.prg)")
         if not path:
             return
         self.export_to(Path(path).parent, Path(path).stem)
@@ -897,11 +994,22 @@ class MainWindow(QMainWindow):
         r = self.result
         try:
             acx = r.settings.packer == "acx"
-            files = exporter.export(r.data, r.bits, r.settings.fps, folder, base,
-                                    title=self.clip.name if self.clip else base,
-                                    quarter=r.quarter,
-                                    crunch_mode=r.settings.crunch_mode if acx else None,
-                                    end_mode=self.end_mode())
+            title = self.clip.name if self.clip else base
+            if r.settings.target == "easyflash":
+                sound = None
+                period = None
+                if r.sound_bytes:
+                    period = r.settings.period
+                    sound = project.sound_for(self.clip, r.settings, r.frames)
+                files = exporter.export_easyflash(
+                    r.data, r.bits, r.settings.fps, folder, base, title=title,
+                    crunch_mode=r.settings.crunch_mode, quarter=r.quarter, period=period,
+                    sound=sound, end_mode=self.end_mode())
+            else:
+                files = exporter.export(r.data, r.bits, r.settings.fps, folder, base,
+                                        title=title, quarter=r.quarter,
+                                        crunch_mode=r.settings.crunch_mode if acx else None,
+                                        end_mode=self.end_mode())
         except (exporter.ExportError, OSError) as e:
             self._error("Export failed", str(e))
             return None
@@ -910,9 +1018,15 @@ class MainWindow(QMainWindow):
             box = QMessageBox(self)
             box.setWindowTitle("Export finished")
             box.setIcon(QMessageBox.Icon.Information)
+            if isinstance(files, exporter.CartFiles):
+                how = ("The .crt starts the film at power-on: in VICE drag it into the window "
+                       "(or x64sc -cartcrt), on a real C64 write it to an EasyFlash with EasyProg "
+                       "or use an Ultimate / Kung Fu Flash.")
+            else:
+                how = ("The .prg runs directly in VICE or on a C64 (LOAD\"" + files.prg.stem.upper()
+                       + "\",8,1 and RUN).")
             box.setText("Saved:\n\n" + "\n".join(f"• {p.name}" for p in files.all())
-                        + f"\n\nin {folder}\n\nThe .prg runs directly in VICE or on a C64 "
-                        "(LOAD\"" + files.prg.stem.upper() + "\",8 and RUN).")
+                        + f"\n\nin {folder}\n\n" + how)
             open_btn = box.addButton("Open folder", QMessageBox.ButtonRole.ActionRole)
             box.addButton(QMessageBox.StandardButton.Ok)
             box.exec()

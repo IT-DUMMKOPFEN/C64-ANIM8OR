@@ -4,11 +4,16 @@
     python tools/build_player.py            (ACME must be in the PATH, or set ACME=...)
     python tools/build_player.py --check    only check that the stored files are up to date
 
-There are two players: "full" (full blocks, data format v3) from
-player_template.asm and "quarter" (quarter blocks, data format v4) from
-player_quarter_template.asm. Writes anim8or/resources/player.bin/.json and
-player_quarter.bin/.json. The frame-rate bytes are found by assembling the
-template with every frame rate 3..25 and comparing.
+Program players (.prg), memory $0801 up to the start of the data:
+    full / quarter          nibble packer (formats v3 / v4)
+    acx_bw ... acx_colour   ACX cruncher, one per mode
+EasyFlash players (.crt), bank 0 of the cartridge (ROML = player, ROMH = start code):
+    ef_bw ... ef_colour     ACX cruncher, without sound
+    efs_bw ... efs_colour   ACX cruncher, with sound
+
+The bytes that depend on the frame rate are found by assembling every frame
+rate 3..25 and comparing; END_MODE likewise (0 / 1). The sound timer bytes
+come from ACME's symbol list.
 """
 
 from __future__ import annotations
@@ -23,129 +28,225 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 RES = ROOT / "anim8or" / "resources"
-# quality -> (template, prebuilt code, description)
-VARIANTS = {
-    "full": ("player_template.asm", "player.bin", "player.json"),
-    "quarter": ("player_quarter_template.asm", "player_quarter.bin", "player_quarter.json"),
-    # the ACX cruncher players, one per mode (bw, quarter, grey, colour)
-    "acx_bw": ("player_acx_template.asm", "player_acx_bw.bin", "player_acx_bw.json"),
-    "acx_quarter": ("player_acx_template.asm", "player_acx_quarter.bin", "player_acx_quarter.json"),
-    "acx_grey": ("player_acx_template.asm", "player_acx_grey.bin", "player_acx_grey.json"),
-    "acx_colour": ("player_acx_template.asm", "player_acx_colour.bin", "player_acx_colour.json"),
-}
-ACX_MODES = {"acx_bw": 0, "acx_quarter": 1, "acx_grey": 2, "acx_colour": 3}
 LOAD = 0x0801
 DATA_START = 0x1000
 VSYNC_HZ = 50
 FPS_RANGE = range(3, 26)
+DEFAULT_TIMER = 123                       # 8 kHz (patched by the app)
+MODES = {"bw": 0, "quarter": 1, "grey": 2, "colour": 3}
+
+# name -> (template, target 0 = prg / 1 = easyflash, sound, ACX mode or None)
+VARIANTS: dict[str, tuple] = {
+    "full": ("player_template.asm", 0, 0, None),
+    "quarter": ("player_quarter_template.asm", 0, 0, None),
+}
+for _m in MODES:
+    VARIANTS[f"acx_{_m}"] = ("player_acx_template.asm", 0, 0, _m)
+for _m in MODES:
+    VARIANTS[f"ef_{_m}"] = ("player_acx_template.asm", 1, 0, _m)
+for _m in MODES:
+    VARIANTS[f"efs_{_m}"] = ("player_acx_template.asm", 1, 1, _m)
+FILE_BASE = {"full": "player", "quarter": "player_quarter"}
+
+
+def file_base(name: str) -> str:
+    return FILE_BASE.get(name, f"player_{name}")
 
 
 def fill_template(fps: int, data_file: str, prg_file: str, player_file: str = "player.asm",
                   title: str = "-", version: str = "0.9a", quality: str = "full",
-                  end_mode: int = 0) -> str:
-    t = (RES / VARIANTS[quality][0]).read_text(encoding="utf-8")
+                  end_mode: int = 0, timer: int = DEFAULT_TIMER) -> str:
+    template, target, sound, mode = VARIANTS[quality]
+    t = (RES / template).read_text(encoding="utf-8")
     for k, v in {"@FPS@": str(fps), "@DATA_FILE@": data_file, "@PRG_FILE@": prg_file,
                  "@PLAYER_FILE@": player_file, "@PRG_NAME@": Path(prg_file).stem.upper(),
                  "@TITLE@": title, "@VERSION@": version,
-                 "@MODE@": str(ACX_MODES.get(quality, 0)), "@ENDMODE@": str(end_mode)}.items():
+                 "@MODE@": str(MODES.get(mode, 0)), "@ENDMODE@": str(end_mode),
+                 "@TARGET@": str(target), "@AUDIO@": str(sound),
+                 "@TIMER@": str(timer)}.items():
         t = t.replace(k, v)
     return t
 
 
+def fill_cart(player_file: str, data_file: str, crt_file: str, banks: int, name: str = "ANIM8OR",
+              cart_file: str = "cart.asm", title: str = "-", version: str = "0.9a") -> str:
+    t = (RES / "easyflash_template.asm").read_text(encoding="utf-8")
+    for k, v in {"@PLAYER_FILE@": player_file, "@DATA_FILE@": data_file,
+                 "@CRT_FILE@": crt_file, "@BANKS@": str(banks), "@CRT_NAME@": name,
+                 "@CART_FILE@": cart_file, "@TITLE@": title, "@VERSION@": version,
+                 "@BUILD_HINT@": f"acme {cart_file}"}.items():
+        t = t.replace(k, v)
+    return t
+
+
+_last_symbols: dict = {}
+
+
+def _read_symbols(path: Path) -> None:
+    _last_symbols.clear()
+    for line in path.read_text(encoding="latin-1").splitlines():
+        m = re.match(r"\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*\$([0-9a-fA-F]+)", line)
+        if m:
+            _last_symbols[m.group(1)] = int(m.group(2), 16)
+
+
+def _acme(acme: str, cwd: str, main: str, initmem: int | None = None) -> None:
+    cmd = [acme] + (["--initmem", str(initmem)] if initmem is not None else []) \
+        + ["-l", "symbols.txt", main]
+    r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True)
+    if r.returncode != 0:
+        raise RuntimeError(f"ACME failed:\n{r.stdout}\n{r.stderr}")
+    _read_symbols(Path(cwd) / "symbols.txt")
+
+
 def assemble(fps: int, data: bytes, acme: str, initmem: int | None = None,
              quality: str = "full", end_mode: int = 0) -> bytes:
-    """ACME output (.prg bytes) for the template with this frame rate and data."""
+    """ACME output (.prg bytes) for a program player with this frame rate and data."""
     with tempfile.TemporaryDirectory() as d:
         dp = Path(d)
         lines = [f"!byte {','.join(f'${b:02x}' for b in data[i:i + 20])}"
                  for i in range(0, len(data), 20)]
         (dp / "data.asm").write_text("\n".join(lines) + "\n", encoding="utf-8")
         (dp / "player.asm").write_text(fill_template(fps, "data.asm", "out.prg", quality=quality,
-                                                             end_mode=end_mode), encoding="utf-8")
-        cmd = [acme] + (["--initmem", str(initmem)] if initmem is not None else []) \
-            + ["-l", "symbols.txt", "player.asm"]
-        r = subprocess.run(cmd, cwd=d, capture_output=True, text=True)
-        if r.returncode != 0:
-            raise RuntimeError(f"ACME failed:\n{r.stdout}\n{r.stderr}")
-        _last_symbols.clear()
-        for line in (dp / "symbols.txt").read_text(encoding="latin-1").splitlines():
-            m = re.match(r"\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*\$([0-9a-fA-F]+)", line)
-            if m:
-                _last_symbols[m.group(1)] = int(m.group(2), 16)
+                                                     end_mode=end_mode), encoding="utf-8")
+        _acme(acme, d, "player.asm", initmem)
         return (dp / "out.prg").read_bytes()
 
 
-_last_symbols: dict = {}
+def assemble_cart(fps: int, acme: str, quality: str, end_mode: int = 1,
+                  initmem: int | None = None) -> bytes:
+    """ACME output (.crt bytes) for an EasyFlash player with one bank of END data."""
+    with tempfile.TemporaryDirectory() as d:
+        dp = Path(d)
+        sound = VARIANTS[quality][2]
+        data = (bytes([0]) if sound else bytes([0x80])) + bytes([0xFF]) * 0x3FFF
+        (dp / "data.bin").write_bytes(data)
+        (dp / "player.asm").write_text(fill_template(fps, "data.bin", "out.prg", quality=quality,
+                                                     end_mode=end_mode), encoding="utf-8")
+        (dp / "cart.asm").write_text(fill_cart("player.asm", "data.bin", "out.crt", 1),
+                                     encoding="utf-8")
+        _acme(acme, d, "cart.asm", initmem)
+        return (dp / "out.crt").read_bytes()
+
+
+CRT_HEADER = 0x40
+CHIP = 0x10 + 0x2000
+
+
+def cart_bank0(crt: bytes) -> bytes:
+    """ROML + ROMH of bank 0 (16 KB) from a .crt made by easyflash_template.asm."""
+    roml = crt[CRT_HEADER + 0x10:CRT_HEADER + CHIP]
+    romh = crt[CRT_HEADER + CHIP + 0x10:CRT_HEADER + 2 * CHIP]
+    return roml + romh
 
 
 def data_start_of(quality: str) -> int:
-    """Where the animation data starts for this player (from ACME's symbol list)."""
+    """Where the animation data starts for this program player (from ACME's symbol list)."""
     assemble(FPS_RANGE[0], bytes([0x80]) if quality.startswith("acx") else bytes([0xFE, 0]),
              os.environ.get("ACME", "acme"), quality=quality)
     return _last_symbols.get("anim_start", DATA_START)
 
 
-def build(acme: str, quality: str = "full") -> tuple[bytes, dict]:
-    acx = quality.startswith("acx")
-    # data = just LOOP (nibble formats) / just END (ACX: the gamma number 1 = one 1 bit)
-    loop_only = bytes([0x80]) if acx else bytes([0xFE, 0x00])
-    builds = {}
-    for fps in FPS_RANGE:
-        builds[fps] = assemble(fps, loop_only, acme, quality=quality)
-    data_start = _last_symbols.get("anim_start", DATA_START)
-    for fps, prg in builds.items():
-        assert prg[:2] == bytes([LOAD & 0xFF, LOAD >> 8]), "unexpected load address"
-        assert len(prg) == 2 + (data_start - LOAD) + len(loop_only), "unexpected layout"
-    mems = {fps: prg[2:2 + data_start - LOAD] for fps, prg in builds.items()}
-    base = mems[FPS_RANGE[0]]
+def _find_patches(mems: dict, base: bytes) -> list:
     diff = sorted({i for m in mems.values() for i in range(len(base)) if m[i] != base[i]})
     patches = []
     for off in diff:
         if all(m[off] == fps for fps, m in mems.items()):
             patches.append({"offset": off, "address": f"${LOAD + off:04x}", "kind": "fps"})
         elif all(m[off] == VSYNC_HZ - fps for fps, m in mems.items()):
-            patches.append({"offset": off, "address": f"${LOAD + off:04x}", "kind": "vsync_minus_fps"})
+            patches.append({"offset": off, "address": f"${LOAD + off:04x}",
+                            "kind": "vsync_minus_fps"})
         else:
             raise RuntimeError(f"byte at offset {off} depends on FPS in an unknown way")
-    if acx:                                   # the END_MODE byte (0 = loop, 1 = ask)
+    return patches
+
+
+def _endmode_patch(base: bytes, ask: bytes) -> dict:
+    if len(ask) != len(base):
+        raise RuntimeError("END_MODE changes the size of the player")
+    diff = [i for i in range(len(base)) if ask[i] != base[i]]
+    if len(diff) != 1 or base[diff[0]] != 0 or ask[diff[0]] != 1:
+        raise RuntimeError("END_MODE must be exactly one byte (0 / 1)")
+    return {"offset": diff[0], "address": f"${LOAD + diff[0]:04x}", "kind": "endmode"}
+
+
+def build(acme: str, quality: str = "full") -> tuple[bytes, dict]:
+    template, target, sound, mode = VARIANTS[quality]
+    if target == 1:
+        return build_cart(acme, quality)
+    acx = mode is not None
+    # data = just LOOP (nibble formats) / just END (ACX: the gamma number 1 = one 1 bit)
+    loop_only = bytes([0x80]) if acx else bytes([0xFE, 0x00])
+    builds = {fps: assemble(fps, loop_only, acme, quality=quality) for fps in FPS_RANGE}
+    data_start = _last_symbols.get("anim_start", DATA_START)
+    for fps, prg in builds.items():
+        assert prg[:2] == bytes([LOAD & 0xFF, LOAD >> 8]), "unexpected load address"
+        assert len(prg) == 2 + (data_start - LOAD) + len(loop_only), "unexpected layout"
+    mems = {fps: prg[2:2 + data_start - LOAD] for fps, prg in builds.items()}
+    base = mems[FPS_RANGE[0]]
+    patches = _find_patches(mems, base)
+    if acx:
         ask = assemble(FPS_RANGE[0], loop_only, acme, quality=quality,
                        end_mode=1)[2:2 + data_start - LOAD]
-        if len(ask) != len(base):
-            raise RuntimeError("END_MODE changes the size of the player")
-        diff = [i for i in range(len(base)) if ask[i] != base[i]]
-        if len(diff) != 1 or base[diff[0]] != 0 or ask[diff[0]] != 1:
-            raise RuntimeError("END_MODE must be exactly one byte (0 / 1)")
-        patches.append({"offset": diff[0], "address": f"${LOAD + diff[0]:04x}",
-                        "kind": "endmode"})
-    # the real end of the code: fill the unused gap with $ff instead of 0 and strip it
+        patches.append(_endmode_patch(base, ask))
+    # the real end of the code: fill the unused gap with $ff instead of 0
     marked = assemble(FPS_RANGE[0], loop_only, acme, initmem=255,
                       quality=quality)[2:2 + data_start - LOAD]
     # bytes of real code (the zero gaps, e.g. screen B in the text players, not counted)
     code_size = sum(1 for a, b in zip(marked, base) if not (a == 0xFF and b == 0))
     meta = {"comment": "generated by tools/build_player.py - do not edit",
-            "quality": quality, "load_address": LOAD, "data_start": data_start, "vsync_hz": VSYNC_HZ,
-            "fps_min": FPS_RANGE[0], "fps_max": FPS_RANGE[-1], "code_size": code_size,
-            "fps_patches": patches}
+            "quality": quality, "load_address": LOAD, "data_start": data_start,
+            "vsync_hz": VSYNC_HZ, "fps_min": FPS_RANGE[0], "fps_max": FPS_RANGE[-1],
+            "code_size": code_size, "fps_patches": patches}
+    return base, meta
+
+
+def build_cart(acme: str, quality: str) -> tuple[bytes, dict]:
+    """Bank 0 of the EasyFlash cartridge (16 KB) and its description."""
+    sound = VARIANTS[quality][2]
+    banks = {fps: cart_bank0(assemble_cart(fps, acme, quality, end_mode=0)) for fps in FPS_RANGE}
+    player_end = _last_symbols["player_end"]
+    base = banks[FPS_RANGE[0]]
+    romh = base[0x2000:]
+    if any(b[0x2000:] != romh for b in banks.values()):
+        raise RuntimeError("the start code depends on the frame rate")
+    patches = _find_patches({f: b[:0x2000] for f, b in banks.items()}, base[:0x2000])
+    ask = cart_bank0(assemble_cart(FPS_RANGE[0], acme, quality, end_mode=1))
+    patches.append(_endmode_patch(base[:0x2000], ask[:0x2000]))
+    meta = {"comment": "generated by tools/build_player.py - do not edit",
+            "quality": quality, "target": "easyflash", "sound": bool(sound),
+            "load_address": LOAD, "player_end": player_end,
+            "code_size": player_end - LOAD, "vsync_hz": VSYNC_HZ,
+            "fps_min": FPS_RANGE[0], "fps_max": FPS_RANGE[-1], "fps_patches": patches}
+    if sound:
+        lo, hi = _last_symbols["timer_lo"], _last_symbols["timer_hi"]
+        meta["timer_patch"] = {"lo": lo - LOAD, "hi": hi - LOAD}
+        if base[lo - LOAD] != (DEFAULT_TIMER - 1) & 0xFF:
+            raise RuntimeError("timer byte not found")
     return base, meta
 
 
 def main() -> int:
     acme = os.environ.get("ACME", "acme")
     status = 0
-    for quality, (_, bin_name, json_name) in VARIANTS.items():
+    only = [a for a in sys.argv[1:] if not a.startswith("-")]
+    for quality in VARIANTS:
+        if only and quality not in only:
+            continue
         base, meta = build(acme, quality)
-        bin_path, json_path = RES / bin_name, RES / json_name
+        bin_path = RES / f"{file_base(quality)}.bin"
+        json_path = RES / f"{file_base(quality)}.json"
         js = json.dumps(meta, indent=2) + "\n"
         if "--check" in sys.argv:
             ok = (bin_path.exists() and bin_path.read_bytes() == base
                   and json_path.read_text(encoding="utf-8") == js)
-            print(f"{bin_name} / {json_name} are", "up to date" if ok else "OUT OF DATE")
+            print(f"{bin_path.name} / {json_path.name} are", "up to date" if ok else "OUT OF DATE")
             status |= 0 if ok else 1
             continue
         bin_path.write_bytes(base)
         json_path.write_text(js, encoding="utf-8")
-        print(f"wrote {bin_name} ({meta['code_size']} bytes of code), "
-              f"{len(meta['fps_patches'])} frame-rate bytes")
+        print(f"wrote {bin_path.name} ({meta['code_size']} bytes of code), "
+              f"{len(meta['fps_patches'])} patched bytes")
     return status
 
 

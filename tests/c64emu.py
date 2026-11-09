@@ -206,3 +206,200 @@ def run_acx(prg: bytes, irqs: int, key: str | None = None) -> AcxRun:
     res.d011 = raw[0xD011]
     res.dd00 = raw[0xDD00]
     return res
+
+
+# ---------------------------------------------------------------------------
+# A C64 with an EasyFlash cartridge: banking, Ultimax boot, CIA 2 timer NMI.
+# ---------------------------------------------------------------------------
+
+@dataclass
+class EfRun:
+    irqs: int = 0
+    switches: list = field(default_factory=list)      # (cycle, IRQ number)
+    shown: list = field(default_factory=list)
+    d418: list = field(default_factory=list)          # (cycle, value) of every write
+    nmis: int = 0
+    question_at: int = -1
+    question_text: bytes = b""
+    restarted: bool = False
+    reset: bool = False
+    cart_off: bool = False
+    visible_changed_midframe: int = 0
+
+
+def run_ef(crt: bytes, irqs: int, key: str | None = None, max_cycles: int | None = None) -> EfRun:
+    """Plug the cartridge in and switch on. Stops after `irqs` raster IRQs
+    (or the answer to the question at the end)."""
+    from py65.memory import ObservableMemory
+
+    from anim8or.core.easyflash import read_crt
+
+    chips = read_crt(crt)
+    kernal = bytearray(0x2000)
+    kernal[KERNAL_IRQ_EXIT - 0xE000:KERNAL_IRQ_EXIT - 0xE000 + 6] = \
+        bytes([0x68, 0xA8, 0x68, 0xAA, 0x68, 0x40])
+    kernal[0x1E43:0x1E47] = bytes([0x78, 0x6C, 0x18, 0x03])   # $fe43: SEI, JMP ($0318)
+    kernal[0x1FFA:0x1FFC] = bytes([0x43, 0xFE])                # NMI vector
+    kernal[0x1FFC:0x1FFE] = bytes([0x00, 0xFC])                # reset -> marker $fc00
+    st = {"bank": 0, "mode": 5, "key": None, "dc00": 0xFF, "t_latch": 0,
+          "t_on": False, "nmi_en": False, "nmi_ack": True, "t_next": 0}
+    mem = ObservableMemory()
+    raw = mem._subject
+    empty = bytes([0xFF]) * 0x2000
+
+    def roml(a):
+        if st["mode"] == 5 or (st["mode"] in (6, 7) and (raw[1] & 3) == 3):
+            return chips.get((st["bank"], 0x8000), empty)[a - 0x8000]
+        return raw[a]
+
+    def romh(a):
+        if st["mode"] == 7 and (raw[1] & 2):
+            return chips.get((st["bank"], 0xA000), empty)[a - 0xA000]
+        return raw[a]
+
+    def hi(a):
+        if st["mode"] == 5:
+            return chips.get((st["bank"], 0xA000), empty)[a - 0xE000]
+        if raw[1] & 2:
+            return kernal[a - 0xE000]
+        return raw[a]
+
+    def w_ef(a, v):
+        if a == 0xDE00:
+            st["bank"] = v & 0x3F
+        elif a == 0xDE02:
+            st["mode"] = v & 7
+        return None
+
+    def w_hi(a, v):
+        raw[a] = v                                  # RAM under the ROM
+        return None
+
+    def w_rom_area(a, v):
+        raw[a] = v
+        return None
+
+    def r_dc01(a):
+        col = st["dc00"]
+        k = st["key"]
+        v = 0xFF
+        if k == "y" and not col & 0x08:
+            v &= ~0x02
+        if k == "n" and not col & 0x10:
+            v &= ~0x80
+        return v
+
+    def w_dc00(a, v):
+        st["dc00"] = v
+        return None
+
+    def w_d418(a, v):
+        res.d418.append((m.processorCycles, v))
+        return None
+
+    def w_dd(a, v):
+        if a == 0xDD04:
+            st["t_latch"] = (st["t_latch"] & 0xFF00) | v
+        elif a == 0xDD05:
+            st["t_latch"] = (st["t_latch"] & 0xFF) | v << 8
+        elif a == 0xDD0D:
+            if v & 0x80:
+                st["nmi_en"] = st["nmi_en"] or bool(v & 1)
+            elif v & 1:
+                st["nmi_en"] = False
+        elif a == 0xDD0E:
+            if v & 1 and not st["t_on"]:
+                st["t_next"] = m.processorCycles + st["t_latch"] + 1
+            st["t_on"] = bool(v & 1)
+        return None
+
+    def r_dd0d(a):
+        st["nmi_ack"] = True
+        return 0
+
+    mem.subscribe_to_read(range(0x8000, 0xA000), roml)
+    mem.subscribe_to_read(range(0xA000, 0xC000), romh)
+    mem.subscribe_to_read(range(0xE000, 0x10000), hi)
+    mem.subscribe_to_write(range(0xE000, 0x10000), w_hi)
+    mem.subscribe_to_write([0xDE00, 0xDE02], w_ef)
+    mem.subscribe_to_read([0xDC01], r_dc01)
+    mem.subscribe_to_write([0xDC00], w_dc00)
+    mem.subscribe_to_write([0xD418], w_d418)
+    mem.subscribe_to_write([0xDD04, 0xDD05, 0xDD0D, 0xDD0E], w_dd)
+    mem.subscribe_to_read([0xDD0D], r_dd0d)
+    m = MPU(memory=mem)
+    res = EfRun()
+    raw[1] = 0x37
+    m.pc = hi(0xFFFC) | hi(0xFFFD) << 8
+    m.sp = 0xFF
+
+    def push(v):
+        raw[0x100 + m.sp] = v & 0xFF
+        m.sp = (m.sp - 1) & 0xFF
+
+    def interrupt(vector_lo, vector_hi):
+        push(m.pc >> 8)
+        push(m.pc)
+        push(m.p & ~0x10)
+        m.p |= 0x04
+        m.pc = hi(vector_lo) | hi(vector_hi) << 8
+
+    def visible():
+        base = D018_SCREENS.get(raw[0xD018])
+        return bytes(raw[base:base + 1000]) if base is not None else b""
+
+    next_irq = CYCLES_PER_FRAME
+    q_addr = 0x0400 + 12 * 40 + 11
+    in_irq = False
+    irq_pending = False
+    before = 0
+    while res.irqs < irqs:
+        if max_cycles and m.processorCycles > max_cycles:
+            break
+        m.step()
+        if m.pc == 0xFC00:
+            res.reset = True
+            res.cart_off = st["mode"] == 4
+            break
+        if m.pc == 0x080D and res.question_at >= 0:
+            res.restarted = True
+            break
+        # the sample timer
+        if st["t_on"] and m.processorCycles >= st["t_next"]:
+            st["t_next"] += st["t_latch"] + 1
+            if st["nmi_en"] and st["nmi_ack"]:
+                st["nmi_ack"] = False
+                res.nmis += 1
+                interrupt(0xFFFA, 0xFFFB)
+        if in_irq and m.pc == KERNAL_IRQ_EXIT:
+            in_irq = False
+            if raw[0xD018] != before:
+                res.switches.append((m.processorCycles, res.irqs))
+                res.shown.append(visible())
+        if res.question_at < 0 and raw[0xD01A] == 0 and raw[q_addr] == 0x10 \
+                and raw[0xD018] == 0x14 and res.switches:
+            res.question_at = m.processorCycles
+            res.question_text = bytes(raw[q_addr:q_addr + 17])
+        if res.question_at >= 0 and key and m.processorCycles > res.question_at + 50000:
+            st["key"] = key
+        if m.processorCycles >= next_irq:
+            next_irq += CYCLES_PER_FRAME
+            if res.question_at >= 0:
+                res.irqs += 1
+            elif raw[0xD01A] & 1:
+                irq_pending = True               # the VIC holds the IRQ line
+        if irq_pending and not (m.p & 0x04) and not in_irq:
+            irq_pending = False
+            if raw[0xD01A] & 1:
+                res.irqs += 1
+                push(m.pc >> 8)
+                push(m.pc)
+                push(m.p & ~0x10)
+                m.p |= 0x04
+                push(m.a)
+                push(m.x)
+                push(m.y)
+                m.pc = raw[0x314] | raw[0x315] << 8
+                before = raw[0xD018]
+                in_irq = True
+    return res

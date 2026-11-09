@@ -35,7 +35,11 @@ class UiTest(unittest.TestCase):
     def make_window(self):
         from anim8or.ui.main_window import MainWindow
         w = MainWindow(synchronous=True)
+        w.set_target("prg")                      # the defaults, whatever was saved
+        w.set_packer("nibble")
+        w.set_colours("bw")
         w.set_quality("full")
+        w.ask_cb.setChecked(False)
         w.resize(1360, 860)
         w.show()
         self.app.processEvents()
@@ -176,6 +180,34 @@ class UiTest(unittest.TestCase):
         w.set_packer("nibble")                   # grey is not possible any more
         self.assertEqual(w.colours(), "bw")
         self.assertEqual(w.result.settings.packer, "nibble")
+        w.close()
+
+    @unittest.skipUnless(have_module("av"), "PyAV not installed")
+    def test_easyflash_cartridge(self):
+        from anim8or.core import easyflash
+        w = self.make_window()
+        w.set_target("prg")
+        w.set_packer("nibble")
+        w.open_file(str(DATA / "clip_16x9.mp4"))
+        self.assertFalse(w.sound_combo.isEnabled())
+        w.set_target("easyflash")
+        self.assertEqual(w.packer(), "acx")                   # the cartridge needs ACX
+        self.assertFalse(w.packer_combo.model().item(0).isEnabled())
+        self.assertTrue(w.ask_cb.isChecked())
+        self.assertEqual(w.result.limit, easyflash.DATA_LIMIT)
+        self.assertIn("CRT", w.export_btn.text())
+        self.assertIn("EasyFlash", w.mem_info.text())
+        w.set_colours("colour")
+        w.frame_slider.setValue(w.result.frames // 2)
+        self.shot(w, "13_easyflash")
+        with tempfile.TemporaryDirectory() as d:
+            files = w.export_to(Path(d), "cart")
+            self.assertTrue(files.crt.exists() and files.cart_asm.exists()
+                            and files.data_bin.exists() and files.build_sh.exists())
+            self.assertEqual(files.crt.read_bytes()[:16], b"C64 CARTRIDGE   ")
+        w.set_target("prg")
+        self.assertEqual(w.sound(), "off")
+        self.assertEqual(w.result.settings.target, "prg")
         w.close()
 
     def test_memory_warning_and_fit(self):

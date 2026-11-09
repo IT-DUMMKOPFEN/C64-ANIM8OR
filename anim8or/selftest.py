@@ -84,6 +84,17 @@ def run(argv: list[str]) -> int:
             frames = cruncher.expand(cruncher.decode(data, mode))
             assert frames == [f.tobytes() for f in win.result.cells], f"ACX check failed ({mode})"
             log(f"GIF -> PRG (ACX cruncher, {mode}) ok: {win.result.frames} frames, {len(data)} bytes")
+        from .core import easyflash as efmod
+        win.set_target("easyflash")
+        files = win.export_to(Path(d) / "out", "selftest_ef")
+        assert files is not None, "EasyFlash export failed"
+        chips = efmod.read_crt(files.crt.read_bytes())
+        data = b"".join(chips[(b, a)] for b in range(1, 1 + len(chips) // 2 - 1)
+                        for a in (0x8000, 0xA000))
+        frames = cruncher.expand(cruncher.decode(data, win.result.settings.crunch_mode))
+        assert frames == [f.tobytes() for f in win.result.cells], "EasyFlash check failed"
+        log(f"GIF -> CRT (EasyFlash) ok: {win.result.frames} frames, {len(files.crt.read_bytes())} bytes")
+        win.set_target("prg")
         win.set_colours("bw")
         win.set_packer("nibble")
         videos = [a for a in argv[1:] if not a.startswith("-")]

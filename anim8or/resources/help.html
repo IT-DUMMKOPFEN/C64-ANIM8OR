@@ -31,6 +31,8 @@ and played by a small, flicker-free player program on the C64.</p>
 <li><a href="#acx">The ACX cruncher</a></li>
 <li><a href="#colour">Grey and 16 colours</a></li>
 <li><a href="#again">Loop forever or ask PLAY AGAIN?</a></li>
+<li><a href="#easyflash">EasyFlash cartridge (about 1 MB)</a></li>
+<li><a href="#sound">Sound on the cartridge</a></li>
 </ol>
 
 <!-- ================================================================== -->
@@ -545,6 +547,61 @@ $0C00&ndash;$BFFF (about 45&nbsp;KB), the screens are at $C000 and $C400.</p>
 <p>The nibble players loop forever. With the ACX cruncher you can tick
 <b>At the end ask PLAY AGAIN? (Y/N)</b>: after the last frame the C64 shows the
 question. <b>Y</b> plays everything again, <b>N</b> resets the C64.</p>
+
+<!-- ================================================================== -->
+<h2><a name="easyflash"></a>19. EasyFlash cartridge (about 1 MB)</h2>
+<p>Under <b>Output</b> choose <b>EasyFlash cartridge</b>. Instead of a .prg the
+export makes a cartridge image (<code>.crt</code>) with
+<b>1,032,192 bytes</b> for the animation &ndash; about 21 times as much as a
+program. Plug it in (VICE: drag it into the window or <code>x64sc -cartcrt
+NAME.crt</code>; a real C64: write it to an EasyFlash with EasyProg, or use an
+Ultimate&nbsp;64/II+ or Kung&nbsp;Fu&nbsp;Flash) and the film starts at once.
+The cartridge needs the ACX cruncher; all colour modes work.</p>
+<table>
+<tr><th>Bank</th><th>Content</th></tr>
+<tr><td>0, ROMH</td><td>start code: runs after reset (Ultimax mode), copies the player to $0801, switches to 16K mode</td></tr>
+<tr><td>0, ROML</td><td>the player (the same ACX player as in a .prg, with the EasyFlash read routine)</td></tr>
+<tr><td>1&ndash;63</td><td>the animation data, read directly from the cartridge at $8000&ndash;$BFFF; at $C000 the player switches to the next bank</td></tr>
+</table>
+<p>The export writes:</p>
+<table>
+<tr><th>File</th><th>Content</th></tr>
+<tr><td><code>NAME.crt</code></td><td>the cartridge image</td></tr>
+<tr><td><code>NAME_cart.asm</code></td><td>ACME source of the whole cartridge (CRT header, start code, data banks)</td></tr>
+<tr><td><code>NAME_player.asm</code></td><td>the player, included by NAME_cart.asm</td></tr>
+<tr><td><code>NAME_data.bin</code></td><td>the animation data (padded to whole banks)</td></tr>
+<tr><td><code>NAME_build.sh</code> / <code>.bat</code></td><td>builds NAME.crt with ACME. ACME writes at most 64&nbsp;KB per run, so a
+large cartridge is built in parts of 7 chips (<code>acme -DPART=n -o &hellip;</code>) that are joined.
+A small one is simply <code>acme NAME_cart.asm</code>.</td></tr>
+</table>
+
+<!-- ================================================================== -->
+<h2><a name="sound"></a>20. Sound on the cartridge</h2>
+<p>For videos with a sound track choose <b>Sound 4, 6 or 8&nbsp;kHz</b> under
+Output. The sound is played through the SID&rsquo;s master volume ($D418): all
+three voices output a constant level (test bit + pulse, sustain&nbsp;15) and the
+volume scales it, so every write to $D418 is one 4-bit sample &ndash; loud on the
+6581 and still clearly audible on the 8580. Measured on an emulated SID, the
+&ldquo;8-bit&rdquo; tricks with the filter bits did not sound better than this
+clean 4-bit output, so the 8-bit source sound is reduced to 4&nbsp;bit with
+<b>noise shaping</b> (the rounding error is fed back and moves the noise to high
+frequencies). Two samples are stored in one byte.</p>
+<table>
+<tr><th>Rate</th><th>Sound per second</th><th>About (with ~0.5&nbsp;KB/s picture)</th></tr>
+<tr><td>4&nbsp;kHz</td><td>2&nbsp;KB</td><td>7&nbsp;minutes on the cartridge</td></tr>
+<tr><td>6&nbsp;kHz</td><td>3&nbsp;KB</td><td>5&nbsp;minutes</td></tr>
+<tr><td>8&nbsp;kHz</td><td>4&nbsp;KB</td><td>4&nbsp;minutes</td></tr>
+</table>
+<p>(At most the first 10 minutes of a video are imported.)</p>
+<p><b>How it plays.</b> The data is then a sequence of records: frames, blocks
+of samples, START and END. The main loop puts the samples into an 8&nbsp;KB ring
+buffer ($2000&ndash;$3FFF); a CIA&nbsp;2 timer NMI plays one sample per period.
+Picture and sound run on the same C64 clock, so they stay together for any
+length (measured: less than one video frame apart). If a frame is not ready in
+time it is shown as soon as it is ready and the next frames catch up.</p>
+<p><b>Frame rate with sound.</b> The sound takes C64 time (8&nbsp;kHz: about half).
+The app warns from 13&nbsp;fps; with grey, colour or quarter blocks from
+11&nbsp;fps at 6&nbsp;kHz and from 9&nbsp;fps at 8&nbsp;kHz.</p>
 
 <p class="muted">{{APP}} {{VERSION}} &middot; {{STATUS}} tool &middot; idea and packer by {{AUTHOR}} &middot; MIT License</p>
 </body></html>

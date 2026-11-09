@@ -55,6 +55,7 @@ class SourceClip:
     source_fps: float                 # approximate frame rate of the file
     duration: float = 0.0             # seconds
     truncated: bool = False           # longer than MAX_SECONDS
+    has_audio: bool = False           # the file has a sound track
     starts: list = field(default_factory=list)      # start time of each kept frame
     cells_list: list = field(default_factory=list)  # (25, 40, 3) uint8 per kept frame
     fine_list: list = field(default_factory=list)   # (50, 80, 3) uint8 per kept frame
@@ -199,7 +200,8 @@ def _load_video(path: str, progress: ProgressFn, cancel: CancelFn) -> SourceClip
         elif stream.duration and stream.time_base:
             total = float(stream.duration * stream.time_base)
         clip = SourceClip(path=path, kind="Video", width=w, height=h,
-                          geometry=geometry_mode(w, h), source_frames=0, source_fps=rate)
+                          geometry=geometry_mode(w, h), source_frames=0, source_fps=rate,
+                          has_audio=bool(container.streams.audio))
         b = _Builder(clip, keep_all=False)
         prev = None
         prev_t = 0.0

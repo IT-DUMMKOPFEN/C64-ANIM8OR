@@ -27,6 +27,10 @@ app and choose *Open*, or allow it in *System Settings › Privacy & Security*.
   flicker-free via the hires bitmap mode
 - Optional question at the end of the film: **PLAY AGAIN? (Y/N)**
 - The ACME player for ACX data is exported fully commented, like the others
+- **EasyFlash cartridge** (.crt): 1 MB for the animation, starts at power-on
+- **Sound** on the cartridge: 4-bit samples at 4, 6 or 8 kHz, in step with the
+  picture; ACME source of the cartridge and the data as separate files
+- Late frames are now shown at once and the film catches up (real time)
 - macOS build on the macos-15 runner (macos-14 was retired by GitHub)
 
 ### Everything in 0.9a
