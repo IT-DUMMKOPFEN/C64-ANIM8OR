@@ -46,6 +46,9 @@ app and choose *Open*, or allow it in *System Settings › Privacy & Security*.
 - **TURBO packer**: a fast byte format for high frame rates – the C64 only
   copies the cells that change. 25 fps with 8 kHz sound plays on time on the
   EasyFlash (ACX fell seconds behind); the data is 2–3× the ACX size
+- **Two more packers**: DELTA (TURBO against the last frame, with runs:
+  about 30 % smaller, still fast) and DELTA + Huffman (nibble code: about
+  half of TURBO, nearly ACX size, decodes faster than ACX)
 - **Flicker filter** for every packer and colour mode: a cell only changes if
   the new value lasts 2–4 frames (typically 10–45 % less data)
 - Late frames are now shown at once and the film catches up (real time)

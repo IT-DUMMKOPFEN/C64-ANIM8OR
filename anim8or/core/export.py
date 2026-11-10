@@ -76,10 +76,11 @@ def player_source(fps: int, base: str, title: str, quarter: bool = False,
 
 
 def data_source(data: bytes, fps: int, frames: int, title: str, quarter: bool = False,
-                crunch_mode: str | None = None, turbo_fmt: bool = False) -> str:
+                crunch_mode: str | None = None, turbo_fmt: int = 0) -> str:
     if crunch_mode is not None:
         key = prg.player_key(crunch_mode=crunch_mode, turbo=turbo_fmt)
-        fmt = "TURBO (C64-ANIM8OR)" if turbo_fmt else "ACX cruncher (C64-ANIM8OR)"
+        fmt = {0: "ACX cruncher", 2: "TURBO", 3: "DELTA", 4: "DELTA + Huffman"}[
+            2 if turbo_fmt is True else int(turbo_fmt)] + " (C64-ANIM8OR)"
         quality = MODE_TEXT[crunch_mode]
         limit = prg.data_limit(key)
         where = f"${prg.data_start(key):04x}"
@@ -103,7 +104,7 @@ def data_source(data: bytes, fps: int, frames: int, title: str, quarter: bool = 
 
 
 def verify(data: bytes, bits, quarter: bool = False, crunch_mode: str | None = None,
-           turbo_fmt: bool = False) -> None:
+           turbo_fmt: int = 0) -> None:
     """The packed data must decode to exactly the frames that were packed.
 
     bits: (n, 25, 40) points for full blocks, (n, 50, 80) for quarter blocks,
@@ -111,7 +112,7 @@ def verify(data: bytes, bits, quarter: bool = False, crunch_mode: str | None = N
     """
     try:
         if turbo_fmt:
-            decoded = turbo.expand(turbo.decode(data, crunch_mode))
+            decoded = decode_any(data, crunch_mode, int(turbo_fmt), None)
         elif crunch_mode is not None:
             decoded = cruncher.expand(cruncher.decode(data, crunch_mode))
         else:
@@ -123,6 +124,15 @@ def verify(data: bytes, bits, quarter: bool = False, crunch_mode: str | None = N
         raise ExportError("internal check failed: the packed data does not decode to the frames")
 
 
+def decode_any(data: bytes, mode: str, fmt: int, bank: int | None) -> list[bytes]:
+    """Decode TURBO (2), DELTA (3) or HUFF (4) data to one entry per frame."""
+    if fmt == 4:
+        from . import huff
+        data = huff.unpack_stream(data, bank)
+        fmt, bank = 3, None
+    return turbo.expand(turbo.decode(data, mode, bank=bank, delta=fmt == 3))
+
+
 def _cells(bits, quarter: bool, crunch_mode: str | None):
     if crunch_mode == "petscii_mono" and np.asarray(bits).ndim == 4:
         return np.asarray(bits)[:, 0]                       # the characters only
@@ -131,7 +141,7 @@ def _cells(bits, quarter: bool, crunch_mode: str | None):
 
 def export(data: bytes, bits, fps: int, folder: str | Path, base: str,
            title: str = "", quarter: bool = False, crunch_mode: str | None = None,
-           end_mode: int = 0, turbo_fmt: bool = False, look: dict | None = None) -> ExportFiles:
+           end_mode: int = 0, turbo_fmt: int = 0, look: dict | None = None) -> ExportFiles:
     """Write the three files.
 
     quarter=True: quarter-block data (format v4) and its player.
@@ -156,7 +166,7 @@ def export(data: bytes, bits, fps: int, folder: str | Path, base: str,
                                           turbo_fmt),
                               encoding="utf-8", newline="\n")
     files.player_asm.write_text(player_source(fps, base, title, quarter, crunch_mode, end_mode,
-                                              fmt=2 if turbo_fmt else 0, look=look),
+                                              fmt=int(turbo_fmt), look=look),
                                 encoding="utf-8", newline="\n")
     files.prg.write_bytes(build_prg(data, fps, quarter, crunch_mode, end_mode, turbo=turbo_fmt,
                                     look=look))
@@ -234,8 +244,8 @@ def verify_cart(data: bytes, bits, crunch_mode: str, quarter: bool, nibble: bool
     """The picture stream must decode to the frames that went in."""
     expected = [f.tobytes() for f in _cells(bits, quarter, crunch_mode)]
     try:
-        if nibble == 2:
-            decoded = turbo.expand(turbo.decode(data, crunch_mode, bank=easyflash.BANK_SIZE))
+        if nibble >= 2:
+            decoded = decode_any(data, crunch_mode, int(nibble), easyflash.BANK_SIZE)
         elif nibble:
             decoded = decoder.expand(decoder.decode(data, quarter=quarter))
         else:

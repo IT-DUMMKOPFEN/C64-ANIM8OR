@@ -30,7 +30,7 @@ class EasyFlashError(Exception):
     pass
 
 
-FORMAT_LETTER = {0: "", 1: "n", 2: "t"}
+FORMAT_LETTER = {0: "", 1: "n", 2: "t", 3: "d", 4: "h"}
 
 
 @lru_cache(maxsize=16)

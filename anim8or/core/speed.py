@@ -48,7 +48,84 @@ TURBO_MODEL = {
 }
 
 
+# DELTA and HUFF (mode "delta_bw", "huff_colour" ...), measured on the emulated
+# C64 (NNLS). Features: 1, spans, colour bytes, character bytes, fills, cells,
+# cells of the last frame (replay), bytes, HUFF nibbles.
+DH_MODEL = {
+    "delta_bw": [
+        584.53,
+        160.14,
+        0.0,
+        0.0,
+        0.0,
+        6.47,
+        19.96,
+        61.34,
+        0.0
+    ],
+    "delta_quarter": [
+        1193.68,
+        157.21,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        16.75,
+        48.34,
+        0.0
+    ],
+    "delta_colour": [
+        1238.11,
+        188.03,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        17.17,
+        42.02,
+        0.0
+    ],
+    "delta_petscii": [
+        989.12,
+        285.4,
+        43.55,
+        47.39,
+        0.0,
+        0.0,
+        16.88,
+        0.0,
+        0.0
+    ],
+    "delta_petscii_mono": [
+        602.92,
+        330.97,
+        0.0,
+        9.2,
+        0.0,
+        7.31,
+        16.63,
+        0.0,
+        0.0
+    ],
+    "huff_bw": [616.97, 175.91, 0.0, 0.0, 0.0, 8.66, 19.9, 30.25, 83.91],
+    "huff_quarter": [1278.19, 162.52, 0.0, 0.0, 0.0, 0.0, 16.82, 39.07, 75.76],
+    "huff_colour": [1073.42, 176.52, 0.0, 0.0, 0.0, 0.0, 16.99, 0.0, 100.63],
+    "huff_petscii": [1163.64, 174.4, 0.0, 10.57, 0.0, 0.0, 17.0, 0.0, 94.99],
+    "huff_petscii_mono": [789.65, 324.1, 0.0, 9.6, 0.0, 5.8, 16.62, 0.0, 71.38]
+}
+DH_MARGIN = {"delta": 1.15, "huff": 1.12}      # the fit's largest errors
+
+
 def frame_cycles(info, prev_new: int, mode: str) -> float:
+    if mode.startswith(("delta_", "huff_")):
+        c = DH_MODEL[mode]
+        t, sp, cells, pb, cb, cs, fills, nbytes = info[:8]
+        bits = info[8] if len(info) > 8 else 0
+        x = (1, sp, pb - cb, cb, fills, cells, prev_new, nbytes, bits)
+        cyc = sum(a * b for a, b in zip(c, x)) * DH_MARGIN[mode.split("_")[0]]
+        if mode.endswith("_petscii"):
+            cyc += 80 * cs + 28 * (pb - cb)       # the colour RAM in the interrupt
+        return cyc
     if mode == "turbo_petscii":
         # decoder (measured, error < 1 %) + the colour RAM update in the
         # interrupt: about 80 cycles per colour span and 14 per colour
@@ -91,6 +168,7 @@ class SpeedReport:
                 + (" or the sound rate" if self._sound else "")
                 + (", or raise the PETSCII stability." if self._mode == "petscii"
                    else ", or use the flicker filter." if self._mode.startswith("turbo")
+                   else ", or use DELTA or TURBO." if self._mode.startswith("huff")
                    else ", or use the TURBO packer."))
 
     _sound: bool = False
@@ -131,9 +209,14 @@ def check(frame_info: list, mode: str, fps: int, period: int | None = None) -> S
         end_late = lateness
         shown_prev, done_prev = shown, done
         t_tick += info[0]
-        prev_new = 0 if turbo else info[5] + info[6]
+        prev_new = info[2] if mode.startswith(("delta_", "huff_")) else \
+            0 if turbo else info[5] + info[6]
     total = max(1.0, t_tick * per_tick)
     r = SpeedReport(len(frame_info), late, max_late, end_late, min(1.0, busy / (total * avail)))
     r._sound = bool(period)
     r._mode = mode
     return r
+
+
+for _p in ("delta", "huff"):
+    DH_MODEL[f"{_p}_grey"] = DH_MODEL[f"{_p}_colour"]

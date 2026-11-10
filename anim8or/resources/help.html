@@ -724,5 +724,32 @@ and 16 colours, in a .prg and on the EasyFlash; PETSCII needs ACX.</p>
 cartridge: TURBO. The <b>speed check</b> under the frame rate tells you for every
 setting whether the C64 keeps up.</p>
 
+<!-- ================================================================== -->
+<h2><a name="delta"></a>22. DELTA and DELTA + Huffman</h2>
+<p>Two more packers between TURBO (fastest, largest) and ACX (smallest,
+slowest). We measured many methods on real films first:</p>
+<table>
+<tr><th>Method</th><th>Size (TURBO = 100&nbsp;%)</th><th>Result</th></tr>
+<tr><td>TURBO</td><td>100&nbsp;%</td><td>fastest</td></tr>
+<tr><td>byte LZ (like LZ4 / LZSA) on top</td><td>about 93&nbsp;%</td><td>too little gain &ndash; not built</td></tr>
+<tr><td><b>DELTA</b></td><td>65&ndash;75&nbsp;%</td><td>fast &ndash; built</td></tr>
+<tr><td><b>DELTA + Huffman</b> (nibbles)</td><td>about 50&ndash;55&nbsp;%</td><td>medium &ndash; built</td></tr>
+<tr><td>ACX</td><td>about 40&ndash;45&nbsp;%</td><td>slowest</td></tr>
+</table>
+<p><b>DELTA</b> is TURBO against the frame <i>just before</i>: before a frame is
+drawn the C64 copies the cells that changed last time into the hidden screen
+(as ACX does), so the data only holds what changed since the last frame. It
+also has runs of one value (code 252: skip, N, value).</p>
+<p><b>DELTA + Huffman</b> codes the DELTA bytes with a code made for the film:
+frequent bytes take one nibble, others two or three. A Huffman code with
+single bits would be about 7&nbsp;% smaller, but the 6502 needs far too long for
+every single bit (we tried: slower than ACX). The player decodes one frame into
+a buffer and draws it with the DELTA decoder.</p>
+<p>Measured with a music video on the EasyFlash, 8&nbsp;kHz sound, 16 colours at
+12&nbsp;fps: ACX fell up to 1.4&nbsp;s behind, DELTA + Huffman 0.3&nbsp;s (then on time,
+19&nbsp;% more data than ACX), DELTA was on time (52&nbsp;% more than ACX). At
+20&nbsp;fps only DELTA and TURBO keep up. The speed check under the frame rate
+knows all packers.</p>
+
 <p class="muted">{{APP}} {{VERSION}} &middot; {{STATUS}} tool &middot; idea and packer by {{AUTHOR}} &middot; MIT License</p>
 </body></html>

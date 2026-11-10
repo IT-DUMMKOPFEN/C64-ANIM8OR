@@ -97,7 +97,9 @@ ZP         = $02        ; first of 16 zero-page bytes used by the player
 TARGET     = @TARGET@          ; 0 = program (.prg), 1 = EasyFlash cartridge (.crt)
 AUDIO      = @AUDIO@          ; 1 = with sound (EasyFlash only): 4-bit samples via $d418
 FORMAT     = @FORMAT@          ; 0 = ACX cruncher data, 1 = ANIM8OR nibble packer data,
-                        ; 2 = TURBO data (fast, for high frame rates)
+                        ; 2 = TURBO data (fast, for high frame rates),
+                        ; 3 = DELTA data (TURBO against the last frame, with fills)
+                        ; 4 = HUFF data (DELTA, Huffman coded)
                         ; (formats v3 / v4; EasyFlash only - the .prg players for
                         ; the nibble packer are player_template.asm and
                         ; player_quarter_template.asm)
@@ -219,6 +221,11 @@ icol    = ZP + 22       ; 2: PETSCII, in the interrupt: colour buffer of the scr
 ip      = ZP + 24       ; 2:   source
 iq      = ZP + 26       ; 2:   colour RAM
 ilen    = ZP + 28       ; 2:   length
+hp      = ZP + 30       ; 2: HUFF: read pointer of the bit stream
+hbits   = ZP + 32       ; 1:   bit buffer (with a marker bit)
+hc      = ZP + 33       ; 2:   the code read so far
+htmp    = ZP + 35       ; 1
+hd      = ZP + 36       ; 2:   where the decoded bytes go
 !if TARGET = 1 {
 bank    = ZP + 17       ; 1: EasyFlash bank of the picture data
 }
@@ -378,7 +385,7 @@ start:                                  ; = $080d (PETSCII: $1400)
         sta cbase
         lda #VSYNC_HZ - FPS             ; the first frame is shown at once
         sta acc
-!if FORMAT = 2 and MODE != MODE_BW and MODE != MODE_PETMONO {
+!if FORMAT >= 2 and MODE != MODE_BW and MODE != MODE_PETMONO {
 ; ---- 3.4  TURBO: tables data byte -> the screen bytes of its two cells ----------
         ldx #0
 -       txa
@@ -984,11 +991,15 @@ lookahead:
 
 }
 
-!if FORMAT = 2 {
-; ---- TURBO: one frame ----------------------------------------------------------
+!if FORMAT >= 2 {
+; ---- TURBO / DELTA: one frame ------------------------------------------------------
+; DELTA (FORMAT 3): first the cells of the last frame are copied into the
+; hidden screen (replay, 6.7), every span is noted for the next replay (and
+; the colour RAM), and code 252 is a run of one value (fill).
 ; cp = read pointer. Every span is copied with Y = cell, X = data byte; the
 ; data address is put into the LDA instruction (self-modifying code), so a
 ; cell costs about 19 cycles (black/white) or 22 (2 cells per byte).
+S_FILL = 252
 S_BANK = 253
 S_SKIP = 254
 S_END  = 255
@@ -1001,7 +1012,11 @@ S_END  = 255
 }
 
 !zone frame
+!if FORMAT = 4 {
+dframe:                                 ; (HUFF: the bytes are in the frame buffer)
+} else {
 frame:
+}
         ldy #0
         lda (cp),y                      ; H
         sta tmp
@@ -1013,7 +1028,26 @@ frame:
 +       sec
         sbc #1
         sta nextextra                   ; extra ticks = H - 1
+!if FORMAT >= 3 {
+        lda cp                          ; (replay uses cp)
+        pha
+        lda cp+1
+        pha
+        jsr replay                      ; hidden screen := the last frame
+        pla
+        sta cp+1
+        pla
+        sta cp
 !if PETCOL {
+        lda dst+1
+        clc
+        adc #>COLBUF
+        sta colstart+1
+        lda #<COLBUF
+        sta colstart
+}
+}
+!if PETCOL and FORMAT = 2 {
         lda #0                          ; PETSCII: the colour spans of this
         sta ncur                        ; frame, for the colour RAM (colupd)
         sta fullcur
@@ -1031,6 +1065,13 @@ frame:
         sta tmp
         +next1
         lda tmp
+!if FORMAT >= 3 {
+        cmp #S_FILL
+        bcc +
+        bne .notfill
+        jmp .fill
+.notfill:
+}
         cmp #S_BANK
         bcc +
         jmp .special
@@ -1043,6 +1084,9 @@ frame:
         lda (cp),y                      ; N
         sta len
         +next1
+!if FORMAT >= 3 {
+        jsr span_open                   ; noted for the next replay
+}
         lda cp                          ; the cells start here
         sta .rd+1
         lda cp+1
@@ -1073,6 +1117,7 @@ frame:
         jmp .copied
 !if PETCOL {
 .colours:
+!if FORMAT = 2 {
         ldx ncur                        ; note the span for the colour RAM
         cpx #SPANS
         bcc +
@@ -1092,6 +1137,7 @@ frame:
         sta se_hi,x
         inc ncur
 .c0:
+}
 }
 }
         lda len
@@ -1140,7 +1186,11 @@ frame:
         sta dst
         bcc +
         inc dst+1
-+       clc                             ; cp += the data bytes
++
+!if FORMAT >= 3 {
+        jsr span_close
+}
+        clc                             ; cp += the data bytes
         lda cp
         adc cnt
         sta cp
@@ -1178,11 +1228,50 @@ frame:
 +       jmp .span
 .done:  clc                             ; 255: the frame is complete
         rts
+!if FORMAT >= 3 {
+.fill:  ldy #0                          ; 252: skip, N, value
+        lda (cp),y
+        sta tmp
+        +next1
+        lda tmp
+        clc
+        adc dst
+        sta dst
+        bcc +
+        inc dst+1
++       ldy #0
+        lda (cp),y
+        sta len
+        +next1
+        ldy #0
+        lda (cp),y
+!if PETSCII = 0 {
+        tax                             ; the symbol -> screen byte
+        lda symtab,x
+}
+        sta tmp
+        +next1
+        jsr span_open
+        lda tmp
+        ldy #0
+-       sta (dst),y
+        iny
+        cpy len
+        bne -
+        tya
+        clc
+        adc dst
+        sta dst
+        bcc +
+        inc dst+1
++       jsr span_close
+        jmp .span
+}
 
 ; ---- the next page of data (EasyFlash: at $c000 the next bank) -------------
 nextpage:
         inc cp+1
-!if TARGET = TARGET_EF {
+!if TARGET = TARGET_EF and FORMAT != 4 {
         lda cp+1
         cmp #$c0
         bne +
@@ -1255,7 +1344,10 @@ rewind: lda #<DATA_ADDR
         sta phase                       ; nibbles: start with a high nibble
         sta eod
 }
-!if FORMAT = 2 {
+!if FORMAT = 4 {
+        jmp huff_init                   ; HUFF: read the code table
+}
+!if FORMAT >= 2 {
         lda #<DATA_ADDR                 ; TURBO reads with the pointer cp
         sta cp
         lda #>DATA_ADDR
@@ -1291,6 +1383,8 @@ gamma:  lda #1
         jmp .loop
 .done:  rts
 
+}
+!if FORMAT = 0 or FORMAT >= 3 {
 ; ---- 6.6  copy: len cells from (cp) to (dst), dst moves on --------------------
 ; Copies upwards one cell after the other, so a MATCH may overlap itself
 ; (o = 1 repeats the last cell).
@@ -1509,7 +1603,192 @@ show:   lda shown
         !fill $1000 - *, 0
 }
 
-!if FORMAT = 0 {
+!if FORMAT = 4 {
+; ---- HUFF: one frame = one chunk in the nibble code ------------------------------
+; The chunk (2 length bytes, then the DELTA bytes of the frame) is decoded
+; into the frame buffer; then the DELTA decoder draws it from there.
+!zone hframe
+frame:  jsr hsym                        ; the length of the frame
+        sta hlen
+        jsr hsym
+        sta hlen+1
+        lda #0                          ; counter = -length (counts up to 0)
+        sec
+        sbc hlen
+        sta hneg
+        lda #0
+        sbc hlen+1
+        sta hneg+1
+        ora hneg
+        beq .go
+        lda #<fbuf
+        sta .st+1
+        lda #>fbuf
+        sta .st+2
+        ldy #0                          ; (Y = 0 for the whole loop)
+.loop:  lda hbits                       ; the first nibble of a code:
+        bmi .ld                         ; a low nibble waiting?
+        ldx #$ff
+        stx hbits
+        bne .got                        ; (always)
+.ld:    lda (hp),y                      ; no: the next byte
+        tax
+        inc hp
+        bne +
+        jsr hpage                       ; (changes A)
++       txa
+        and #$0f
+        sta hbits                       ; its low nibble for next time
+        txa
+        lsr
+        lsr
+        lsr
+        lsr
+.got:   cmp hk1
+        bcs .long
+        tax                             ; a one-nibble code
+        lda hsyms,x
+.st:    sta $ffff                       ; into the frame buffer (address changed)
+        inc .st+1
+        bne +
+        inc .st+2
++       inc hneg
+        bne .loop
+        inc hneg+1
+        bne .loop
+        beq .go
+.long:  jsr hlong                       ; two or three nibbles
+        ldy #0
+        jmp .st
+.go:    lda #<fbuf                      ; draw it
+        sta cp
+        lda #>fbuf
+        sta cp+1
+        jmp dframe
+
+; ---- hsym: the next byte (A) of the nibble code; X changes, Y stays -----------
+; The first nibble a: a < k1 -> rank a; a < k1 + p2 -> rank k1 + (a-k1)*16 +
+; the next nibble; else rank k1 + p2*16 + the next two nibbles (only one
+; group of three-nibble codes is ever needed: at most 256 bytes).
+!zone hsym
+hsym:   jsr hnib
+        cmp hk1
+        bcs hlong
+        tax                             ; one nibble
+        lda hsyms,x
+        rts
+hlong:  sec                             ; A = first nibble >= k1
+        sbc hk1
+        cmp hp2
+        bcs .three
+        asl                             ; two nibbles
+        asl
+        asl
+        asl
+        sta hc
+        jsr hnib
+        ora hc
+        clc
+        adc hk1
+        tax
+        lda hsyms,x
+        rts
+.three: jsr hnib                        ; three nibbles
+        asl
+        asl
+        asl
+        asl
+        sta hc
+        jsr hnib
+        ora hc
+        clc
+        adc hbase3
+        tax
+        lda hsyms,x
+        rts
+
+; ---- hnib: the next nibble (A); X stays, Y stays --------------------------------
+hnib:   lda hbits                       ; a low nibble waiting (0..15)?
+        bmi .load
+        pha
+        lda #$ff                        ; ... then none any more
+        sta hbits
+        pla
+        rts
+.load:  sty htmp
+        ldy #0
+        lda (hp),y
+        ldy htmp
+        inc hp
+        bne +
+        pha
+        jsr hpage
+        pla
++       sta htmp
+        and #$0f
+        sta hbits                       ; the low nibble for next time
+        lda htmp
+        lsr
+        lsr
+        lsr
+        lsr
+        rts
+
+hget:   ldy #0                          ; a byte of the table
+        lda (hp),y
+        inc hp
+        bne +
+        pha
+        jsr hpage
+        pla
++       rts
+
+hpage:  inc hp+1                        ; the next page (EasyFlash: bank)
+!if TARGET = TARGET_EF {
+        lda hp+1
+        cmp #$c0
+        bne +
+        lda #$80
+        sta hp+1
+        inc bank
+        lda bank
+        sta EF_BANK
++
+}
+        rts
+
+; ---- huff_init: the code table at the start of the data -------------------------
+huff_init:
+        lda #<DATA_ADDR
+        sta hp
+        lda #>DATA_ADDR
+        sta hp+1
+        lda #$ff
+        sta hbits                       ; no nibble waiting
+        jsr hget
+        sta hk1                         ; one-nibble codes
+        jsr hget
+        sta hp2                         ; first nibbles of two-nibble codes
+        asl                             ; first rank of the three-nibble codes:
+        asl                             ; k1 + p2 * 16
+        asl
+        asl
+        clc
+        adc hk1
+        sta hbase3
+        jsr hget
+        sta htmp                        ; number of bytes (0 = 256)
+        ldx #0
+-       jsr hget                        ; the bytes, most frequent first
+        sta hsyms,x
+        inx
+        cpx htmp
+        bne -
+        rts
+}
+
+
+!if FORMAT = 0 or FORMAT >= 3 {
 ; ---- 6.7  The change list ----------------------------------------------------
 ; The hidden screen holds the frame before the last one. It differs from the
 ; last frame only where the last frame wrote new cells (LIT, MATCH, MOVE).
@@ -1905,7 +2184,34 @@ ss_hi:     !fill 2 * SPANS, 0
 se_lo:     !fill 2 * SPANS, 0
 se_hi:     !fill 2 * SPANS, 0
 debt:      !byte 0      ; ticks that were due while the next frame was not ready
-!if FORMAT = 2 and MODE != MODE_BW {
+!if FORMAT = 4 {
+!if MODE = MODE_BW      { FBUF = 256 }
+!if MODE = MODE_QUARTER { FBUF = 768 }
+!if MODE = MODE_GREY    { FBUF = 768 }
+!if MODE = MODE_COLOUR  { FBUF = 768 }
+!if MODE = MODE_PETSCII { FBUF = 2816 }
+!if MODE = MODE_PETMONO { FBUF = 1280 }
+!if TARGET = TARGET_EF {
+; EasyFlash: the HUFF tables and the frame buffer in free RAM from $3000
+; (they need not be in the cartridge)
+hlen      = $3000       ; HUFF: bytes of the frame
+hneg      = $3005       ;   minus the bytes still to decode
+hk1       = $3002       ;   one-nibble codes
+hp2       = $3003       ;   first nibbles of the two-nibble codes
+hbase3    = $3004       ;   first rank of the three-nibble codes
+hsyms     = $3100       ;   the bytes, most frequent first
+fbuf      = $3200       ;   the frame (DELTA bytes) being drawn
+} else {
+hlen:      !word 0      ; HUFF: bytes of the frame
+hneg:      !word 0      ;   minus the bytes still to decode
+hk1:       !byte 0      ;   one-nibble codes
+hp2:       !byte 0      ;   first nibbles of the two-nibble codes
+hbase3:    !byte 0      ;   first rank of the three-nibble codes
+hsyms:     !fill 256, 0 ;   the bytes, most frequent first
+fbuf:      !fill FBUF, 0 ;  the frame (DELTA bytes) being drawn
+}
+}
+!if FORMAT >= 2 and MODE != MODE_BW {
         !align 255, 0
 hitab:  !fill 256, 0   ; TURBO: data byte -> screen byte of the first cell
 lotab:  !fill 256, 0   ;                          ... of the second cell (built in 3.4)
@@ -2118,7 +2424,7 @@ DATA_ADDR = anim_start
 ; EasyFlash: the data is in the cartridge, from bank 1 at $8000 (see the
 ; cartridge file that includes this player).
 DATA_ADDR = $8000
-!if player_end > $2000 {
-    !error "the EasyFlash player must end below $2000"
+!if player_end > $2800 {
+    !error "the EasyFlash player must end below $2800 (8 KB: ROML of bank 0)"
 }
 }

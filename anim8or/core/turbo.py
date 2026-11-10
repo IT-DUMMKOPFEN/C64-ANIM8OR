@@ -30,6 +30,14 @@ Spans that are close together are joined (copying a few unchanged cells
 again is cheaper than a new span). The cells of a span never cross a bank
 border on the EasyFlash (253 is put in front instead).
 
+DELTA (delta=True) is TURBO against the frame just before: before a frame is
+drawn, the player copies the spans of the last frame from the visible into
+the hidden screen (as ACX does), so the data only holds what changed since
+the last frame - about 30 % less than TURBO. It also has runs of one value:
+
+    252         skip S cells (next byte), then N cells (next byte) all of
+                the value V (next byte: the symbol, PETSCII the byte itself)
+
 PETSCII: a frame has 2000 cells - 1000 characters (one byte per cell), then
 1000 colours (two per byte); a span lies in one of the two. The colour RAM
 is updated when the screen is switched, from the colour spans of the frame:
@@ -65,11 +73,13 @@ def regions(mode: str) -> list[tuple[int, int, int]]:
 MAX_TICKS = 255
 BANK = 16384
 
+S_FILL = 252                # DELTA only: a run of one value (see below)
 S_BANK = 253
 S_SKIP = 254
 S_END = 255
 SKIP_STEP = 128
-MAX_S = 252
+MAX_S = 251
+SPANS = 60                  # DELTA: the player notes at most 64 spans per frame
 
 
 def unit(mode: str) -> int:
@@ -109,19 +119,49 @@ def pack_cells(vals: np.ndarray, u: int) -> bytes:
     return ((v[0::2] << 4) | v[1::2]).astype(np.uint8).tobytes()
 
 
-def spans_of(diff: np.ndarray, mode: str) -> list[tuple[int, int, int]]:
+def spans_of(diff: np.ndarray, mode: str, extra_gap: int = 0) -> list[tuple[int, int, int]]:
     """(start, length, cells per byte) of the spans that cover all changed cells."""
     out = []
     for a, e, u in regions(mode):
-        out += [(s, n, u) for s, n in _spans(diff[a:e], u, a)]
+        out += [(s, n, u) for s, n in _spans(diff[a:e], u, a, extra_gap)]
     return out
 
 
-def _spans(diff: np.ndarray, u: int, offset: int) -> list[tuple[int, int]]:
+FILL_MIN = {8: 32, 2: 8, 1: 4}      # a run of one value from this length is a fill
+
+
+def pieces(frame: np.ndarray, s: int, n: int, u: int) -> list[tuple]:
+    """A span split into ("lit", start, n) and ("fill", start, n, value) parts."""
+    seg = frame[s:s + n]
+    out = []
+    j = 0
+    lit0 = 0
+    m = FILL_MIN[u]
+    while j < n:
+        k = j + 1
+        while k < n and seg[k] == seg[j]:
+            k += 1
+        if k - j >= m:
+            if j > lit0:
+                ln = -(-(j - lit0) // u) * u
+                out.append(("lit", s + lit0, ln))
+                j2 = lit0 + ln                         # (rounded up into the run)
+            else:
+                j2 = j
+            if k - j2 > 0:
+                out.append(("fill", s + j2, k - j2, int(seg[j])))
+            lit0 = k
+        j = k
+    if lit0 < n:
+        out.append(("lit", s + lit0, -(-(n - lit0) // u) * u))
+    return out
+
+
+def _spans(diff: np.ndarray, u: int, offset: int, extra_gap: int = 0) -> list[tuple[int, int]]:
     idx = np.flatnonzero(diff) + offset
     if idx.size == 0:
         return []
-    mx, gap = _max_n(u), _join_gap(u)
+    mx, gap = _max_n(u), _join_gap(u) + extra_gap
     out = []
     i = 0
     while i < idx.size:
@@ -148,6 +188,7 @@ class Turbo:
 
     mode: str = "bw"
     bank: int | None = None
+    delta: bool = False                 # DELTA: against the frame just before, with fills
     stats: TurboStats = field(default_factory=TurboStats)
     _out: bytearray = field(default_factory=bytearray)
     _bufs: list = field(default_factory=lambda: [None, None])
@@ -187,6 +228,9 @@ class Turbo:
         self._pending = a
         self._ticks = 1
 
+    def _unit_at(self, cell: int) -> int:
+        return next(u for a, e, u in regions(self.mode) if a <= cell < e)
+
     def _byte(self, b: int) -> None:
         self._out.append(b)
 
@@ -197,10 +241,10 @@ class Turbo:
         out = self._out
         start_len = len(out)
         self._byte(self._ticks)
-        buf = self._bufs[self._k & 1]
+        buf = self._bufs[(self._k - 1) & 1] if self.delta else self._bufs[self._k & 1]
         n_cells = frame_cells(self.mode)
         diff = np.ones(n_cells, bool) if buf is None else a != buf
-        if self.mode == "petscii":
+        if self.mode == "petscii" and not self.delta:
             # the colour RAM gets the colour spans: also what differs from the
             # frame just before
             last = self._bufs[(self._k - 1) & 1]
@@ -211,16 +255,48 @@ class Turbo:
         spans = spans_of(diff, self.mode)
         padded = np.zeros(n_cells + 8, np.uint8)
         padded[:n_cells] = a
+        if self.delta:
+            parts = []
+            extra = 0
+            while True:
+                parts = [p for sp in spans for p in pieces(padded, sp[0], sp[1], sp[2])]
+                if len(parts) <= SPANS or extra > 200:
+                    break
+                extra = extra * 2 + 4                 # too many: join more
+                spans = spans_of(diff, self.mode, extra)
+            spans = [(p[1], p[2], self._unit_at(p[1])) + p[3:] if p[0] == "fill"
+                     else (p[1], p[2], self._unit_at(p[1])) for p in parts]
+            fill_flags = [p[0] == "fill" for p in parts]
+        else:
+            fill_flags = [False] * len(spans)
+        fills = 0
         pos = 0
         payload_bytes = 0
         cells = 0
         char_bytes = 0                                # PETSCII: one byte per cell
         col_spans = 0
-        for s, n, u in spans:
+        for sp, is_fill in zip(spans, fill_flags):
+            s, n, u = sp[:3]
+            if s < pos:                               # a rounded-up part before it
+                n -= pos - s                          # already wrote these cells
+                s = pos
+                if not is_fill:
+                    n = -(-n // u) * u
+                if n <= 0:
+                    continue
             skip = s - pos
             while skip > MAX_S:
                 self._byte(S_SKIP)
                 skip -= SKIP_STEP
+            if is_fill:
+                self._byte(S_FILL)
+                self._byte(skip)
+                self._byte(n)
+                self._byte(sp[3])
+                pos = s + n
+                cells += n
+                fills += 1
+                continue
             nbytes = n // u
             if self.bank:
                 here = len(out) + 2                   # where the cells start
@@ -243,7 +319,7 @@ class Turbo:
         st.cells += cells
         st.spans += len(spans)
         st.frame_info.append((self._ticks, len(spans), cells, payload_bytes, char_bytes,
-                              col_spans, 0, len(out) - start_len))
+                              col_spans, fills, len(out) - start_len))
         self._bufs[self._k & 1] = a
         self._k += 1
         self._pending = None
@@ -267,16 +343,17 @@ class Turbo:
         return bytes(self._out)
 
 
-def crunch(frames: Iterable, mode: str = "bw", bank: int | None = None) -> tuple[bytes, TurboStats]:
-    t = Turbo(mode=mode, bank=bank)
+def crunch(frames: Iterable, mode: str = "bw", bank: int | None = None,
+           delta: bool = False) -> tuple[bytes, TurboStats]:
+    t = Turbo(mode=mode, bank=bank, delta=delta)
     for f in frames:
         t.add_frame(f)
     return t.finish(), t.stats
 
 
 def max_frames_that_fit(frames: Iterable, limit: int, mode: str = "bw",
-                        bank: int | None = None) -> int:
-    t = Turbo(mode=mode, bank=bank)
+                        bank: int | None = None, delta: bool = False) -> int:
+    t = Turbo(mode=mode, bank=bank, delta=delta)
     n = 0
     for f in frames:
         t.add_frame(f)
@@ -290,7 +367,7 @@ class DecodeError(ValueError):
     pass
 
 
-def decode(data: bytes, mode: str = "bw", bank: int | None = None):
+def decode(data: bytes, mode: str = "bw", bank: int | None = None, delta: bool = False):
     """Reference decoder, does what the C64 player does.
     Returns [(frame (1000 values), ticks)] in order."""
     n_cells = frame_cells(mode)
@@ -313,11 +390,22 @@ def decode(data: bytes, mode: str = "bw", bank: int | None = None):
         if h == 0:
             return out
         buf = bufs[k & 1]
+        if delta and k > 0:
+            buf[:] = bufs[(k - 1) & 1]                # the replay
         pos = 0
         while True:
             s = rd()
             if s == S_END:
                 break
+            if s == S_FILL and delta:
+                pos += rd()
+                n = rd()
+                v = rd()
+                if pos + n > n_cells + 24:
+                    raise DecodeError("fill beyond the screen")
+                buf[pos:pos + n] = v
+                pos += n
+                continue
             if s == S_SKIP:
                 pos += SKIP_STEP
                 continue

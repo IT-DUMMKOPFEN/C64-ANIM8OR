@@ -23,8 +23,9 @@ motion): the data is usually 35–65 % of the nibble packer's size, and it makes
   invert, threshold by hand or **automatic**
 - **Quality:** full blocks (40 × 25, data format v3) or quarter blocks
   (80 × 50, data format v4; sharper, about 2.5–4.5× the memory)
-- **Packer:** the ANIM8OR nibble packer, the **ACX cruncher** (much smaller) or
-  **TURBO** (fast byte format: 25 fps with sound on the EasyFlash)
+- **Packer:** the ANIM8OR nibble packer, the **ACX cruncher** (smallest),
+  **TURBO** (fastest: 25 fps with sound on the EasyFlash), **DELTA** (fast,
+  ~30 % smaller than TURBO) or **DELTA + Huffman** (nearly ACX size, faster)
 - **Colours** (ACX cruncher): black/white, **grey** (black, 3 greys, white),
   **16 colours** – one colour per character cell, flicker-free via bitmap mode –
   or **16-colour PETSCII**: all 256 C64 characters × 16 colours per cell

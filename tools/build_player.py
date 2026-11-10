@@ -55,6 +55,14 @@ for _m in ("bw", "quarter", "grey", "colour", "petscii", "petscii_mono"):
     VARIANTS[f"turbo_{_m}"] = ("player_acx_template.asm", 0, 0, _m, 2)
     VARIANTS[f"eft_{_m}"] = ("player_acx_template.asm", 1, 0, _m, 2)
     VARIANTS[f"efts_{_m}"] = ("player_acx_template.asm", 1, 1, _m, 2)
+# DELTA (TURBO against the last frame, with fills)
+for _m in ("bw", "quarter", "grey", "colour", "petscii", "petscii_mono"):
+    VARIANTS[f"delta_{_m}"] = ("player_acx_template.asm", 0, 0, _m, 3)
+    VARIANTS[f"efd_{_m}"] = ("player_acx_template.asm", 1, 0, _m, 3)
+    VARIANTS[f"efds_{_m}"] = ("player_acx_template.asm", 1, 1, _m, 3)
+    VARIANTS[f"huff_{_m}"] = ("player_acx_template.asm", 0, 0, _m, 4)
+    VARIANTS[f"efh_{_m}"] = ("player_acx_template.asm", 1, 0, _m, 4)
+    VARIANTS[f"efhs_{_m}"] = ("player_acx_template.asm", 1, 1, _m, 4)
 
 
 def fmt_of(quality: str) -> int:
@@ -63,7 +71,9 @@ def fmt_of(quality: str) -> int:
 
 
 # the shortest data of each format: just the end of the film
-END_DATA = {0: bytes([0x80]), 1: bytes([0xFE, 0x00]), 2: bytes([0x00])}
+# HUFF: k1 = 2 one-nibble codes (bytes 1, 0); the END chunk 1, 0, 0 = nibbles 0 1 1
+END_DATA = {0: bytes([0x80]), 1: bytes([0xFE, 0x00]), 2: bytes([0x00]), 3: bytes([0x00]),
+            4: bytes([2, 0, 2, 1, 0, 0x01, 0x10])}
 FILE_BASE = {"full": "player", "quarter": "player_quarter"}
 
 

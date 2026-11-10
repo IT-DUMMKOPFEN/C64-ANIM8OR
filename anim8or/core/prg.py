@@ -44,12 +44,21 @@ DATA_ENDS = {"full": DATA_START + DATA_LIMIT, "quarter": DATA_START + DATA_LIMIT
              "turbo_colour": 0xC000, "turbo_petscii": 0xD000, "turbo_petscii_mono": 0xD000}
 
 
+FORMAT_PREFIX = {2: "turbo", 3: "delta", 4: "huff"}
+_ALL_MODES = ("bw", "quarter", "grey", "colour", "petscii", "petscii_mono")
+for _f in ("delta", "huff"):
+    for _m in _ALL_MODES:
+        PLAYER_FILES[f"{_f}_{_m}"] = f"player_{_f}_{_m}"
+        DATA_ENDS[f"{_f}_{_m}"] = 0xC000 if _m in ("grey", "colour") else 0xD000
+
+
 def player_key(quarter: bool = False, crunch_mode: str | None = None,
-               turbo: bool = False) -> str:
+               turbo: int = 0) -> str:
     """The player for the nibble formats (crunch_mode None), an ACX mode or
-    (turbo) the TURBO format of that mode."""
-    if turbo:
-        return f"turbo_{crunch_mode}"
+    the TURBO (turbo = 2 or True), DELTA (3) or HUFF (4) format of that mode."""
+    f = 2 if turbo is True else int(turbo)
+    if f:
+        return f"{FORMAT_PREFIX[f]}_{crunch_mode}"
     if crunch_mode is not None:
         return f"acx_{crunch_mode}"
     return "quarter" if quarter else "full"
@@ -96,7 +105,7 @@ def apply_look(mem: bytearray, meta: dict, look: dict | None) -> None:
 
 
 def build_prg(data: bytes, fps: int, quarter: bool = False, crunch_mode: str | None = None,
-              end_mode: int = 0, turbo: bool = False, look: dict | None = None) -> bytes:
+              end_mode: int = 0, turbo: int = 0, look: dict | None = None) -> bytes:
     """The .prg for nibble data (format v3, quarter=True: v4) or, with crunch_mode
     (bw, quarter, grey, colour), for ACX cruncher data.
 

@@ -33,7 +33,7 @@ def fps_warn(packer_name: str, mode_key: str, sound: str = "off") -> int:
     """From this frame rate on the app warns. mode_key: full, quarter, grey, colour."""
     if sound in FPS_WARN_SOUND:
         return FPS_WARN_SOUND[sound]["full" if mode_key == "full" else "other"]
-    if packer_name == "turbo":
+    if packer_name in ("turbo", "delta", "huff"):
         return FPS_WARN_TURBO.get(mode_key, 26)
     if packer_name == "acx":
         return FPS_WARN_ACX[mode_key]
@@ -42,8 +42,11 @@ def fps_warn(packer_name: str, mode_key: str, sound: str = "off") -> int:
 
 # Packer: "nibble" = the ANIM8OR nibble packer (formats v3 / v4),
 #         "acx"    = the ANIM8OR cruncher (much smaller, needed for grey and colour),
-#         "turbo"  = the fast byte format for high frame rates (bigger data).
-PACKERS = ("nibble", "acx", "turbo")
+#         "turbo"  = the fast byte format for high frame rates (bigger data),
+#         "delta"  = TURBO against the last frame, with runs: about 30 % smaller,
+#         "huff"   = DELTA + Huffman: nearly as small as ACX, but faster.
+PACKERS = ("nibble", "acx", "turbo", "delta", "huff")
+FORMAT_OF = {"acx": 0, "nibble": 1, "turbo": 2, "delta": 3, "huff": 4}
 DEFAULT_PACKER = "nibble"
 # Colours: "bw" = black and white, "grey" = black, 3 greys, white,
 #          "colour" = the 16 C64 colours. Grey and colour need the cruncher and
@@ -156,6 +159,11 @@ class Settings:
         return "quarter" if self.quarter else "bw"
 
     @property
+    def format(self) -> int:
+        """The data format of the player: 0 ACX, 1 nibble, 2 TURBO, 3 DELTA, 4 HUFF."""
+        return FORMAT_OF[self.packer]
+
+    @property
     def look(self) -> dict | None:
         """PETSCII: character set and colours for the player."""
         if self.colours != "petscii":
@@ -228,7 +236,7 @@ def data_limit(s: Settings) -> int:
         return easyflash.DATA_LIMIT
     if s.packer == "nibble":
         return packer.DATA_LIMIT
-    return prg.data_limit(prg.player_key(crunch_mode=s.crunch_mode, turbo=s.packer == "turbo"))
+    return prg.data_limit(prg.player_key(crunch_mode=s.crunch_mode, turbo=s.format))
 
 
 def effective_range(clip: SourceClip, s: Settings) -> tuple[float, float]:
@@ -330,9 +338,13 @@ def pack_frames(s: Settings, bits: np.ndarray):
     """(data, stats) with the packer of the settings."""
     if s.packer == "acx":
         return cruncher.crunch(cells_of(bits, s.quarter, _mono(s)), mode=s.crunch_mode)
-    if s.packer == "turbo":
+    if s.packer in ("turbo", "delta"):
         return turbo.crunch(cells_of(bits, s.quarter, _mono(s)), mode=s.crunch_mode,
-                            bank=_bank(s))
+                            bank=_bank(s), delta=s.packer == "delta")
+    if s.packer == "huff":
+        from . import huff
+        return huff.crunch(cells_of(bits, s.quarter, _mono(s)), mode=s.crunch_mode,
+                           bank=_bank(s))
     return packer.pack((_rows(f, s.quarter) for f in bits), quarter=s.quarter)
 
 
@@ -340,8 +352,11 @@ def new_packer(s: Settings):
     """A packer object with add_frame() / size_if_finished() for the settings."""
     if s.packer == "acx":
         return cruncher.Cruncher(mode=s.crunch_mode)
-    if s.packer == "turbo":
-        return turbo.Turbo(mode=s.crunch_mode, bank=_bank(s))
+    if s.packer in ("turbo", "delta"):
+        return turbo.Turbo(mode=s.crunch_mode, bank=_bank(s), delta=s.packer == "delta")
+    if s.packer == "huff":
+        from . import huff
+        return huff.Huff(mode=s.crunch_mode, bank=_bank(s))
     return packer.Packer(quarter=s.quarter)
 
 
@@ -351,7 +366,7 @@ def _bank(s: Settings) -> int | None:
 
 
 def _frame_for(p, s: Settings, f: np.ndarray):
-    if s.packer in ("acx", "turbo"):
+    if s.packer != "nibble":
         return cells_of(f, s.quarter, _mono(s))
     return _rows(f, s.quarter)
 

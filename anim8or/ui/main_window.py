@@ -47,7 +47,9 @@ PANE_TITLE = {"full": "C64 RESULT  ·  40 × 25", "quarter": "C64 RESULT  ·  80
 PACKER_TEXT = {
     "nibble": "ANIM8OR nibble packer",
     "acx": "ACX cruncher  (much smaller)",
-    "turbo": "TURBO  (fast, for high frame rates)",
+    "turbo": "TURBO  (fastest, for high frame rates)",
+    "delta": "DELTA  (fast, about 30 % smaller than TURBO)",
+    "huff": "DELTA + Huffman  (nearly as small as ACX, faster)",
 }
 PACKER_HINT = {
     "nibble": "The original run-length packer (formats v3 / v4). Black and white only.",
@@ -57,6 +59,11 @@ PACKER_HINT = {
     "turbo": "Byte format: only the cells that change are copied - the C64 keeps up "
              "even at 25 fps, with sound too. The data is about 2-3 times the ACX size: "
              "made for the EasyFlash cartridge.",
+    "delta": "Like TURBO, but against the frame just before (the C64 first copies the "
+             "cells that changed last time) and with runs of one colour: about 30 % "
+             "smaller, still fast - good up to about 20-25 fps.",
+    "huff": "DELTA with a Huffman code: about half of TURBO, nearly as small as ACX, "
+            "but the C64 decodes it much faster than ACX - good up to about 15-20 fps.",
 }
 TARGET_TEXT = {
     "prg": "Program  (.prg, about 48 KB)",
@@ -845,7 +852,7 @@ class MainWindow(QMainWindow):
 
     def end_mode(self) -> int:
         """1 = ask PLAY AGAIN? (Y/N) at the end (ACX players only)."""
-        ok = self.packer() in ("acx", "turbo") or self.target() == "easyflash"
+        ok = self.packer() != "nibble" or self.target() == "easyflash"
         return 1 if self.ask_cb.isChecked() and ok else 0
 
     def _mode_key(self) -> str:
@@ -855,7 +862,7 @@ class MainWindow(QMainWindow):
     def _update_mode_widgets(self) -> None:
         """Enable only the combinations that exist: grey and colour need the cruncher
         and full blocks; the question at the end needs the cruncher."""
-        acx = self.packer() in ("acx", "turbo")
+        acx = self.packer() != "nibble"
         ef = self.target() == "easyflash"
         has_audio = bool(self.clip is not None and getattr(self.clip, "has_audio", False))
         self.sound_combo.setEnabled(ef and has_audio)
@@ -1008,8 +1015,8 @@ class MainWindow(QMainWindow):
             return False
         from ..core import speed
         mode = r.settings.crunch_mode
-        if r.settings.packer == "turbo":
-            mode = "turbo_" + mode
+        if r.settings.packer in ("turbo", "delta", "huff"):
+            mode = r.settings.packer + "_" + mode
         rep = speed.check(r.stats.frame_info, mode, r.settings.fps,
                           r.settings.period if r.sound else None)
         self.fps_warning.setText(rep.text())
@@ -1122,7 +1129,8 @@ class MainWindow(QMainWindow):
         q = {"bw": "black/white", "quarter": "quarter blocks", "grey": "grey",
              "colour": "16 colours", "petscii": "PETSCII",
              "petscii_mono": "PETSCII"}[r.settings.crunch_mode]
-        pk = {"acx": "ACX", "turbo": "TURBO"}.get(r.settings.packer, "nibble")
+        pk = {"acx": "ACX", "turbo": "TURBO", "delta": "DELTA",
+              "huff": "HUFF"}.get(r.settings.packer, "nibble")
         if r.settings.target == "easyflash":
             pk += "  ·  EasyFlash"
             if r.sound_bytes:
@@ -1286,8 +1294,8 @@ class MainWindow(QMainWindow):
     def export_to(self, folder: Path, base: str):
         r = self.result
         try:
-            acx = r.settings.packer in ("acx", "turbo")
-            fmt = {"acx": 0, "nibble": 1, "turbo": 2}[r.settings.packer]
+            acx = r.settings.packer != "nibble"
+            fmt = r.settings.format
             title = self.clip.name if self.clip else base
             if r.settings.target == "easyflash":
                 sound = r.sound
@@ -1300,7 +1308,8 @@ class MainWindow(QMainWindow):
                 files = exporter.export(r.data, r.bits, r.settings.fps, folder, base,
                                         title=title, quarter=r.quarter,
                                         crunch_mode=r.settings.crunch_mode if acx else None,
-                                        end_mode=self.end_mode(), turbo_fmt=fmt == 2,
+                                        end_mode=self.end_mode(),
+                                        turbo_fmt=fmt if fmt >= 2 else 0,
                                         look=r.settings.look)
         except (exporter.ExportError, OSError) as e:
             self._error("Export failed", str(e))
