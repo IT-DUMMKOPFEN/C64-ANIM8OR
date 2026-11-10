@@ -21,15 +21,15 @@
       "kind": "fps"
     },
     {
-      "offset": 4775,
-      "address": "$1aa8",
+      "offset": 4793,
+      "address": "$1aba",
       "kind": "endmode"
     }
   ],
   "look_patch": {
-    "d018tab": 4764,
-    "bgcol": 4767,
-    "fgcol": 4768
+    "d018tab": 4782,
+    "bgcol": 4785,
+    "fgcol": 4786
   },
   "sound_patch": {
     "timer_lo": 5751,

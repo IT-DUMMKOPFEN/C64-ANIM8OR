@@ -4,8 +4,8 @@
   "target": "easyflash",
   "sound": false,
   "load_address": 2049,
-  "player_end": 7424,
-  "code_size": 5375,
+  "player_end": 7680,
+  "code_size": 5631,
   "vsync_hz": 50,
   "fps_min": 3,
   "fps_max": 25,
@@ -21,14 +21,14 @@
       "kind": "fps"
     },
     {
-      "offset": 4323,
-      "address": "$18e4",
+      "offset": 4341,
+      "address": "$18f6",
       "kind": "endmode"
     }
   ],
   "look_patch": {
-    "d018tab": 4312,
-    "bgcol": 4315,
-    "fgcol": 4316
+    "d018tab": 4330,
+    "bgcol": 4333,
+    "fgcol": 4334
   }
 }

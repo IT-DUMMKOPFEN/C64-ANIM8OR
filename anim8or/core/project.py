@@ -196,6 +196,7 @@ class Result:
     stats: object                # packer.PackStats or cruncher.CrunchStats
     sound: bytes | None = None   # EasyFlash: the packed 4-bit samples
     sound_note: str = ""         # why there is no sound (e.g. the file has none)
+    fps_asked: int = 0           # > 0: the frame rate was lowered from this (sound sync)
 
     @property
     def sound_bytes(self) -> int:
@@ -255,14 +256,35 @@ def effective_range(clip: SourceClip, s: Settings) -> tuple[float, float]:
     return start, end
 
 
-def frames_bits(clip: SourceClip, s: Settings) -> tuple[np.ndarray, np.ndarray, int]:
-    idx, bits, threshold = _frames_bits(clip, s)
+def _part(progress, a: float, b: float):
+    """progress for a part of the work: 0..1 of the part -> a..b of the whole."""
+    if progress is None:
+        return None
+    return lambda f: progress(a + (b - a) * min(1.0, max(0.0, f)))
+
+
+def _counted(frames, n: int, progress):
+    """The frames, with progress reports while a packer takes them."""
+    if progress is None or n == 0:
+        yield from frames
+        return
+    step = max(1, n // 100)
+    for i, f in enumerate(frames):
+        if i % step == 0:
+            progress(i / n)
+        yield f
+    progress(1.0)
+
+
+def frames_bits(clip: SourceClip, s: Settings, progress=None) -> tuple[np.ndarray, np.ndarray, int]:
+    idx, bits, threshold = _frames_bits(clip, s, progress)
     if s.steady > 1 and len(bits) > 1:
         bits = steady_cells(bits, s.steady, paired=s.colours == "petscii")
     return idx, bits, threshold
 
 
-def _frames_bits(clip: SourceClip, s: Settings) -> tuple[np.ndarray, np.ndarray, int]:
+def _frames_bits(clip: SourceClip, s: Settings,
+                 progress=None) -> tuple[np.ndarray, np.ndarray, int]:
     """(indices, bits, threshold) for the settings.
 
     bits: (n, 25, 40) for the full-block quality, (n, 50, 80) for quarter blocks;
@@ -276,7 +298,7 @@ def _frames_bits(clip: SourceClip, s: Settings) -> tuple[np.ndarray, np.ndarray,
     used = np.unique(idx)
     pos = np.searchsorted(used, idx)
     if s.colours == "petscii":
-        return idx, petscii_frames(clip, s, used)[pos], 0
+        return idx, petscii_frames(clip, s, used, progress)[pos], 0
     if s.colours == "colour":
         return idx, to_colour_symbols(source[used], s.adj)[pos], 0
     if s.colours == "grey":
@@ -297,7 +319,8 @@ def _frames_bits(clip: SourceClip, s: Settings) -> tuple[np.ndarray, np.ndarray,
 _petscii_cache: dict = {}
 
 
-def petscii_frames(clip: SourceClip, s: Settings, used: np.ndarray) -> np.ndarray:
+def petscii_frames(clip: SourceClip, s: Settings, used: np.ndarray,
+                   progress=None) -> np.ndarray:
     """(len(used), 2, 25, 40): characters and colours of the kept frames `used`
     (sorted). The file is read again at 320 x 200 (slow - the result is kept)."""
     from . import petscii, video
@@ -309,7 +332,10 @@ def petscii_frames(clip: SourceClip, s: Settings, used: np.ndarray) -> np.ndarra
     out = np.zeros((len(used), 2, 25, 40), np.uint8)
     pos = {int(u): k for k, u in enumerate(used)}
     prev = None
-    for i, img in video.full_frames(clip, used):
+    step = max(1, len(used) // 100)
+    for k, (i, img) in enumerate(video.full_frames(clip, used)):
+        if progress is not None and k % step == 0:
+            progress(k / len(used))
         x = apply_colour(img, s.adj)
         if s.adj.invert:
             x = 255.0 - x
@@ -342,18 +368,21 @@ def _rows(bits_frame: np.ndarray, quarter: bool = False) -> list[bytes]:
     return [cells[r].tobytes() for r in range(packer.SCR_H)]
 
 
-def pack_frames(s: Settings, bits: np.ndarray):
+def pack_frames(s: Settings, bits: np.ndarray, progress=None):
     """(data, stats) with the packer of the settings."""
+    n = len(bits)
     if s.packer == "acx":
-        return cruncher.crunch(cells_of(bits, s.quarter, _mono(s)), mode=s.crunch_mode)
+        return cruncher.crunch(_counted(cells_of(bits, s.quarter, _mono(s)), n, progress),
+                               mode=s.crunch_mode)
     if s.packer in ("turbo", "delta"):
-        return turbo.crunch(cells_of(bits, s.quarter, _mono(s)), mode=s.crunch_mode,
-                            bank=_bank(s), delta=s.packer == "delta")
+        return turbo.crunch(_counted(cells_of(bits, s.quarter, _mono(s)), n, progress),
+                            mode=s.crunch_mode, bank=_bank(s), delta=s.packer == "delta")
     if s.packer == "huff":
         from . import huff
-        return huff.crunch(cells_of(bits, s.quarter, _mono(s)), mode=s.crunch_mode,
-                           bank=_bank(s))
-    return packer.pack((_rows(f, s.quarter) for f in bits), quarter=s.quarter)
+        return huff.crunch(_counted(cells_of(bits, s.quarter, _mono(s)), n, progress),
+                           mode=s.crunch_mode, bank=_bank(s))
+    return packer.pack(_counted((_rows(f, s.quarter) for f in bits), n, progress),
+                       quarter=s.quarter)
 
 
 def new_packer(s: Settings):
@@ -425,8 +454,16 @@ def sound_preview(clip: SourceClip, s: Settings, ticks: int, sid: str = "8580",
     return audio.wav_bytes(audio.preview(sound_levels(clip, s, ticks), s.period, sid))
 
 
-def convert(clip: SourceClip, s: Settings) -> Result:
-    idx, bits, threshold = frames_bits(clip, s)
+def _petscii_cached(clip: SourceClip, s: Settings) -> bool:
+    return any(k[0] == clip.path and k[3:] == (s.stability, s.petscii_set, s.petscii_scheme,
+                                                s.fg, s.bg) for k in _petscii_cache)
+
+
+def convert(clip: SourceClip, s: Settings, progress=None) -> Result:
+    """progress: called with 0..1 now and then (from the worker thread)."""
+    slow = s.colours == "petscii" and not _petscii_cached(clip, s)
+    a = 0.75 if slow else 0.1                            # reading the frames
+    idx, bits, threshold = frames_bits(clip, s, _part(progress, 0.0, a))
     note = ""
     snd = None
     if s.target == "easyflash" and s.sound != "off":
@@ -437,9 +474,54 @@ def convert(clip: SourceClip, s: Settings) -> Result:
                 note = str(e)
         else:
             note = "The file has no sound."
-    data, stats = pack_frames(s, bits)
+    data, stats = pack_frames(s, bits, _part(progress, a + 0.05, 1.0))
     return Result(settings=s.copy(), indices=idx, bits=bits, threshold=threshold,
                   data=data, stats=stats, sound=snd, sound_note=note)
+
+
+def speed_report(r: Result):
+    """The speed check of the C64 for a result (speed.SpeedReport)."""
+    from . import disk, speed
+    s = r.settings
+    if s.target == "d64":
+        return disk.speed_check(r.stats.frame_info, s.crunch_mode, s.format, s.fps)
+    mode = s.crunch_mode
+    if s.packer in ("turbo", "delta", "huff"):
+        mode = s.packer + "_" + mode
+    return speed.check(r.stats.frame_info, mode, s.fps, s.period if r.sound else None)
+
+
+def in_sync(r: Result) -> bool:
+    """With sound: the picture is never more than 0.2 s behind the sound."""
+    rep = speed_report(r)
+    return rep.max_late <= 0.2 and rep.end_late < 0.1
+
+
+def convert_in_sync(clip: SourceClip, s: Settings, progress=None) -> Result:
+    """convert(); with sound the frame rate is lowered for the whole film until
+    the C64 keeps up - so the picture never falls behind the sound.
+    result.fps_asked = the frame rate of the settings (when it was lowered)."""
+    r = convert(clip, s, _part(progress, 0.0, 0.85 if s.sound != "off" else 1.0))
+    if not r.sound or not getattr(r.stats, "frame_info", None):
+        return r
+    asked = s.fps
+    tried = 0
+    while not in_sync(r) and r.settings.fps > 1 and tried < 6:
+        rep = speed_report(r)
+        fps = r.settings.fps
+        if rep.load >= 0.99:                          # far too slow
+            guess = int(fps / (rep.end_late / max(r.duration, 0.1) + 1.0) / 1.15)
+        else:                                         # too slow in places
+            guess = int(fps * 0.75)
+        fps = max(1, min(fps - 1, guess))
+        tried += 1
+        r = convert(clip, replace(s, fps=fps), _part(progress, 0.85 + 0.025 * (tried - 1),
+                                                     0.85 + 0.025 * tried))
+    if progress:
+        progress(1.0)
+    if r.settings.fps != asked:
+        r.fps_asked = asked
+    return r
 
 
 def _sound_bytes_per_frame(clip: SourceClip, s: Settings) -> float:

@@ -412,7 +412,8 @@ def run_ef(crt: bytes, irqs: int, sid: str = "8580", key: str | None = None, max
     next_irq = RASTER_IRQ_OFFSET
     vic = VicTiming(m)
     q_addr = 0x0400 + 12 * 40 + 11
-    in_irq = False
+    in_irq = 0                                   # interrupt depth
+    irq_at = 0
     irq_pending = False
     before = 0
     start_pc = None
@@ -438,9 +439,9 @@ def run_ef(crt: bytes, irqs: int, sid: str = "8580", key: str | None = None, max
                 res.nmis += 1
                 interrupt(0xFFFA, 0xFFFB)
         if in_irq and m.pc == KERNAL_IRQ_EXIT:
-            in_irq = False
-            if raw[0xD018] != before:
-                res.switches.append((m.processorCycles, res.irqs))
+            in_irq -= 1                              # (interrupts may nest)
+            if not in_irq and raw[0xD018] != before:
+                res.switches.append((irq_at, res.irqs))     # (when the IRQ came)
                 res.shown.append(visible())
                 res.colours.append(bytes(v & 15 for v in raw[0xD800:0xD800 + 1000]))
         if res.question_at < 0 and raw[0xD01A] == 0 and raw[q_addr] == 0x10 \
@@ -455,7 +456,7 @@ def run_ef(crt: bytes, irqs: int, sid: str = "8580", key: str | None = None, max
                 res.irqs += 1
             elif raw[0xD01A] & 1:
                 irq_pending = True               # the VIC holds the IRQ line
-        if irq_pending and not (m.p & 0x04) and not in_irq:
+        if irq_pending and not (m.p & 0x04):
             irq_pending = False
             if raw[0xD01A] & 1:
                 res.irqs += 1
@@ -468,8 +469,10 @@ def run_ef(crt: bytes, irqs: int, sid: str = "8580", key: str | None = None, max
                 push(m.y)
                 m.pc = raw[0x314] | raw[0x315] << 8
                 m.processorCycles += INTERRUPT_CYCLES
-                before = raw[0xD018]
-                in_irq = True
+                if not in_irq:
+                    before = raw[0xD018]
+                    irq_at = m.processorCycles
+                in_irq += 1
     return res
 
 

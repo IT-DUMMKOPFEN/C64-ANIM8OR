@@ -19,14 +19,14 @@
       "kind": "fps"
     },
     {
-      "offset": 4245,
-      "address": "$1896",
+      "offset": 4263,
+      "address": "$18a8",
       "kind": "endmode"
     }
   ],
   "look_patch": {
-    "d018tab": 4234,
-    "bgcol": 4237,
-    "fgcol": 4238
+    "d018tab": 4252,
+    "bgcol": 4255,
+    "fgcol": 4256
   }
 }

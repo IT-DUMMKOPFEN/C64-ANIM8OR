@@ -214,6 +214,44 @@ class CrtEmulatorTest(unittest.TestCase):
                 self.assertEqual(r.nmis > 0, snd is not None)
 
     @unittest.skipUnless(have_module("av"), "PyAV not installed")
+    def test_picture_and_sound_stay_together(self):
+        # a still picture that flashes white with a beep at 1 s and 2 s: the
+        # flash must come with the beep. PETSCII writes the colours of a new
+        # frame in the interrupt - that took longer than a video frame, ticks
+        # got lost and the picture fell 160 ms behind the sound.
+        from c64emu import run_ef
+
+        from anim8or.core import project, video
+        clip = video.load(str(DATA / "sync_flash.mp4"))
+        for packer, colours in (("turbo", "petscii"), ("delta", "bw")):
+            s = project.Settings(fps=12, packer=packer, colours=colours,
+                                 target="easyflash", sound="8k")
+            r = project.convert(clip, s)
+            with tempfile.TemporaryDirectory() as d:
+                f = export.export_easyflash(r.data, r.bits, s.fps, d, "t",
+                                            crunch_mode=s.crunch_mode, quarter=r.quarter,
+                                            period=s.period, sound=r.sound, end_mode=1,
+                                            nibble=s.format, look=s.look)
+                e = run_ef(f.crt.read_bytes(), 140)
+            if colours == "petscii":
+                screens = [np.asarray(b).reshape(-1, 1000)[0].astype(np.uint8).tobytes()
+                           for b in r.bits]
+                flash = screens[13]                      # (1.08 s: in the first flash)
+                self.assertNotEqual(flash, screens[5])
+                seen = [c for (c, _), sh in zip(e.switches, e.shown) if sh == flash]
+            else:                                        # all white
+                seen = [c for (c, _), sh in zip(e.switches, e.shown)
+                        if sh.count(0xA0) > 950]
+            starts = [c for i, c in enumerate(seen) if i == 0 or c - seen[i - 1] > 300000]
+            w = np.array(e.d418)
+            loud = w[np.abs(w[:, 1].astype(int) - 8) >= 6, 0]
+            beeps = [loud[0]] + [b for a, b in zip(loud[:-1], loud[1:]) if b - a > 300000]
+            self.assertEqual(len(starts), 2, packer)
+            for c in starts:
+                off = min(abs(c - b) for b in beeps) / 985.248      # ms
+                self.assertLess(off, 50, (packer, colours, off))
+
+    @unittest.skipUnless(have_module("av"), "PyAV not installed")
     def test_project_with_video_sound(self):
         from anim8or.core import project, video
         clip = video.load(str(DATA / "clip_16x9.mp4"))

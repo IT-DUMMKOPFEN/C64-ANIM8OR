@@ -1585,13 +1585,22 @@ irq:    lda #$01
 .due:   inc debt                        ; the next frame is due now
         bne +
         dec debt                        ; (at most 255)
-+       lda ready
++
+!if PETCOL {
+        lda inshow                      ; this interrupt came during the colours
+        bne +                           ; of the frame just switched: only count
+}
+        lda ready
         bne show
-        jmp KERNAL_IRQ_EXIT
++       jmp KERNAL_IRQ_EXIT
 .between:
         sta acc
         lda debt                        ; a late frame: show it at once
         beq +
+!if PETCOL {
+        lda inshow
+        bne +
+}
         lda ready
         bne show
 +       jmp KERNAL_IRQ_EXIT
@@ -1611,7 +1620,14 @@ show:   lda shown
         lda d018tab,x
         sta $d018                       ; show the new frame
 !if PETCOL {
-        jsr colupd                      ; ... and its colours
+        ; ... and its colours. That can take longer than a video frame: the
+        ; next raster interrupts may come meanwhile (they only count the
+        ; ticks), so no tick gets lost and the picture stays with the sound.
+        inc inshow
+        cli
+        jsr colupd
+        sei
+        dec inshow
 }
         lda #0
         sta ready
@@ -2232,6 +2248,9 @@ ss_hi:     !fill 2 * SPANS, 0
 se_lo:     !fill 2 * SPANS, 0
 se_hi:     !fill 2 * SPANS, 0
 debt:      !byte 0      ; ticks that were due while the next frame was not ready
+!if PETCOL {
+inshow:    !byte 0      ; 1 = the interrupt is writing the colours of a new frame
+}
 !if FORMAT = 4 {
 !if MODE = MODE_BW      { FBUF = 256 }
 !if MODE = MODE_QUARTER { FBUF = 768 }

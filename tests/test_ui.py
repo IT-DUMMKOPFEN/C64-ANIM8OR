@@ -220,6 +220,20 @@ class UiTest(unittest.TestCase):
         self.assertEqual(w.result.settings.target, "prg")
         w.close()
 
+    def test_progress_text(self):
+        import time
+        from anim8or.ui.main_window import fmt_left
+        w = self.make_window()
+        w._calc_t0 = time.monotonic() - 10.0
+        w._calc_progress(w._gen, 0.5)
+        self.assertEqual(w.calc_bar.value(), 500)
+        self.assertIn("50%", w.calc_bar.format())
+        self.assertIn("about 10 s left", w.calc_bar.format())
+        w._calc_progress(w._gen - 1, 0.9)               # an older calculation: ignored
+        self.assertEqual(w.calc_bar.value(), 500)
+        self.assertEqual(fmt_left(125), "2 min 05 s")
+        w.close()
+
     @unittest.skipUnless(have_module("av"), "PyAV not installed")
     def test_d64_disk(self):
         from anim8or.core import disk, project
@@ -350,7 +364,11 @@ class UiTest(unittest.TestCase):
             w.fps_spin.setValue(5)
             self.assertGreater(w.result.size, packer.DATA_LIMIT)
             self.assertFalse(w.export_btn.isEnabled())
-            self.assertIn("TOO LARGE", w.mem_state.text())
+            over = w.result.size - packer.DATA_LIMIT
+            self.assertIn("too large", w.mem_state.text())
+            self.assertIn(f"{over:,} bytes", w.mem_state.text())       # how much
+            self.assertIn(f"limit {packer.DATA_LIMIT:,}", w.mem_bar.format())
+            self.assertIn("fits: about", w.mem_state.text())
             w.apply_theme("night")
             self.shot(w, "05_too_large_night")
             w.fit_to_memory("shorten")

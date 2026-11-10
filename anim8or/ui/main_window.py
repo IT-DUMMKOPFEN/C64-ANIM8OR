@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import time
 from pathlib import Path
 
 from PySide6.QtCore import QSettings, Qt, QTimer, QUrl
@@ -10,7 +11,7 @@ from PySide6.QtGui import QAction, QDesktopServices, QIcon, QKeySequence
 from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog,
                                QFormLayout, QGroupBox, QHBoxLayout, QLabel, QMainWindow,
                                QMenu, QMessageBox, QProgressBar, QProgressDialog,
-                               QPushButton, QScrollArea, QSizePolicy, QSlider, QSpinBox,
+                               QPushButton, QScrollArea, QSizePolicy, QSlider, QSpinBox, QStyle,
                                QToolButton, QVBoxLayout, QWidget)
 
 from .. import APP_NAME, AUTHOR, STATUS, VERSION
@@ -93,6 +94,12 @@ C64_COLOUR_NAMES = ("black", "white", "red", "cyan", "purple", "green", "blue", 
 def fmt_time(t: float) -> str:
     m, s = divmod(max(0.0, t), 60)
     return f"{int(m):02d}:{s:04.1f}"
+
+
+def fmt_left(t: float) -> str:
+    """Time still to wait: '12 s', '2 min 05 s'."""
+    t = int(round(t))
+    return f"{t} s" if t < 60 else f"{t // 60} min {t % 60:02d} s"
 
 
 class MainWindow(QMainWindow):
@@ -554,11 +561,24 @@ class MainWindow(QMainWindow):
 
         pl.addStretch(1)
 
+        # long entries (packer descriptions) must not make the panel wider than
+        # the scroll area: the combo boxes take the width they get and show the
+        # full text in their list
+        for combo in panel.findChildren(QComboBox):
+            combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+            combo.setMinimumContentsLength(10)
+            combo.view().setMinimumWidth(380)
+        for lab in panel.findChildren(QLabel):
+            if lab.wordWrap():
+                lab.setMinimumWidth(0)
         scroll = QScrollArea()
         scroll.setWidget(panel)
         scroll.setWidgetResizable(True)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        scroll.setFixedWidth(330)
+        scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
+        bar = scroll.style().pixelMetric(QStyle.PixelMetric.PM_ScrollBarExtent)
+        scroll.setFixedWidth(346 + bar)                  # the panel + the scroll bar
+        self.settings_scroll = scroll
         root.addWidget(scroll)
         self.setCentralWidget(central)
 
@@ -601,8 +621,16 @@ class MainWindow(QMainWindow):
         self.mem_state.setProperty("state", "ok")
         self.mem_info = QLabel("")
         self.mem_info.setObjectName("muted")
+        # while the app calculates: how far it is and how long it still takes
+        self.calc_bar = QProgressBar()
+        self.calc_bar.setObjectName("calcBar")
+        self.calc_bar.setRange(0, 1000)
+        self.calc_bar.setMinimumWidth(300)
+        self.calc_bar.setVisible(False)
+        self._calc_t0 = 0.0
         lay.addWidget(title)
         lay.addWidget(self.mem_bar, 1)
+        lay.addWidget(self.calc_bar)
         lay.addWidget(self.mem_state)
         lay.addWidget(self.mem_info)
         lay.addSpacing(6)
@@ -964,8 +992,6 @@ class MainWindow(QMainWindow):
 
     def _fps_changed(self, *_args) -> None:
         self._fps_warning()
-        if self.play_timer.isActive():
-            self.play_timer.setInterval(round(1000 / self.fps_spin.value()))
         self._changed()
 
     def _quality_changed(self, *_args) -> None:
@@ -1050,8 +1076,16 @@ class MainWindow(QMainWindow):
         else:
             rep = speed.check(r.stats.frame_info, mode, r.settings.fps,
                               r.settings.period if r.sound else None)
-        self.fps_warning.setText(rep.text())
-        self.fps_warning.setObjectName("muted" if rep.ok else "warning")
+        text, ok = rep.text(), rep.ok
+        if r.fps_asked:
+            text = (f"ⓘ Frame rate lowered from {r.fps_asked} to {r.settings.fps} fps for the "
+                    f"whole film: at {r.fps_asked} fps the C64 would fall behind the sound. "
+                    "Picture and sound now stay together.")
+            ok = False
+        elif r.sound and not ok and project.in_sync(r):
+            text += "  (Picture and sound stay together: it catches up.)"
+        self.fps_warning.setText(text)
+        self.fps_warning.setObjectName("muted" if ok else "warning")
         self._restyle(self.fps_warning)
         self.fps_warning.setVisible(True)
         return True
@@ -1112,16 +1146,40 @@ class MainWindow(QMainWindow):
         self._gen += 1
         gen = self._gen
         if self.synchronous:
-            self._result_ready(gen, project.convert(self.clip, s))
+            self._result_ready(gen, project.convert_in_sync(self.clip, s))
             return
         self.mem_state.setText("Calculating …")
-        task = Task(project.convert, self.clip, s)
+        self._calc_t0 = time.monotonic()
+        self._calc_progress(gen, 0.0)
+        self.calc_bar.setVisible(True)
+        task = Task(project.convert_in_sync, self.clip, s, with_progress=True)
         self.runner.start(task, lambda r, g=gen: self._result_ready(g, r),
-                          lambda msg: self._error("Conversion failed", msg))
+                          lambda msg, g=gen: self._calc_failed(g, msg),
+                          lambda f, g=gen: self._calc_progress(g, f))
+
+    def _calc_progress(self, gen: int, f: float) -> None:
+        if gen != self._gen:
+            return                                   # an older calculation
+        self.calc_bar.setValue(int(f * 1000))
+        text = f"Calculating  {f:.0%}"
+        took = time.monotonic() - self._calc_t0
+        if f >= 0.03 and took >= 1.0:
+            left = took * (1.0 - f) / f
+            text += "  ·  " + ("almost done" if left < 1.5 else f"about {fmt_left(left)} left")
+        self.calc_bar.setFormat(text)
+        self.mem_state.setText("Calculating …")
+
+    def _calc_failed(self, gen: int, msg: str) -> None:
+        if gen == self._gen:
+            self.calc_bar.setVisible(False)
+            self._show_result_state("The conversion failed.") if self.result is None \
+                else self._show_result_state()
+        self._error("Conversion failed", msg)
 
     def _result_ready(self, gen: int, result: project.Result) -> None:
         if gen != self._gen:
             return                                   # an older calculation - ignore
+        self.calc_bar.setVisible(False)
         self.result = result
         n = result.frames
         self.frame_slider.blockSignals(True)
@@ -1134,6 +1192,8 @@ class MainWindow(QMainWindow):
         self._show_result_state()
         self._fps_warning()
         self.show_frame()
+        if self.play_timer.isActive():
+            self.play_timer.setInterval(round(1000 / result.settings.fps))
 
     def _show_result_state(self, problem: str = "") -> None:
         r = self.result
@@ -1150,9 +1210,25 @@ class MainWindow(QMainWindow):
         self.mem_bar.setRange(0, limit)
         self.mem_bar.setValue(min(size, limit))
         self.mem_bar.setFormat(f"{size:,} / {limit:,} bytes  ({pct:.1f} %)")
+        self.mem_state.setToolTip("Use 'Fit to memory' when the animation is too large")
         if size > limit:
             over = size - limit
-            self._set_mem_state("bad", f"✖ TOO LARGE by {over:,} bytes")
+            where = {"easyflash": "the cartridge", "d64": "the disk"}.get(r.settings.target,
+                                                                         "the C64 memory")
+            self.mem_bar.setFormat(f"{size:,} bytes  ·  limit {limit:,}  ·  "
+                                   f"{over:,} bytes too many")
+            hint = ""
+            if r.duration:
+                secs = r.duration * limit / size * 0.97
+                fps = int(r.settings.fps * limit / size)
+                hint = f"  ·  fits: about {fmt_time(secs)}" + (f" or {fps} fps" if fps >= 1
+                                                               else "")
+            self._set_mem_state("bad", f"✖ {over / limit:.0%} too large ({over:,} bytes)"
+                                + hint)
+            self.mem_state.setToolTip(
+                f"The animation needs {size:,} bytes, {where} holds {limit:,} bytes: "
+                f"{over:,} bytes ({100.0 * over / limit:.1f} %) too many.\n"
+                "Use 'Fit to memory' to shorten it or to lower the frame rate.")
         elif pct > 90:
             self._set_mem_state("warn", "⚠ Almost full")
         else:
@@ -1173,7 +1249,9 @@ class MainWindow(QMainWindow):
             pk += "  ·  disk"
         rate = f"{r.size / r.duration:,.0f} B/s  ·  " if r.duration else ""
         self.mem_info.setText(f"{r.frames:,} frames  ·  {fmt_time(r.duration)}  ·  "
-                              f"{r.settings.fps} fps  ·  {q}  ·  {rate}{pk}")
+                              f"{r.settings.fps} fps"
+                              + (f" (lowered from {r.fps_asked})" if r.fps_asked else "")
+                              + f"  ·  {q}  ·  {rate}{pk}")
         self._update_export_state()
 
     def _set_mem_state(self, state: str, text: str) -> None:
@@ -1244,7 +1322,7 @@ class MainWindow(QMainWindow):
         if self.play_timer.isActive():
             self.stop_play()
         elif self.result is not None and self.result.frames > 1:
-            self.play_timer.start(round(1000 / self.fps_spin.value()))
+            self.play_timer.start(round(1000 / self.result.settings.fps))
             self.play_btn.setText("❚❚  Pause")
 
     def stop_play(self) -> None:
