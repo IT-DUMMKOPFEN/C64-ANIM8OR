@@ -33,7 +33,7 @@ DATA_START = 0x1000
 VSYNC_HZ = 50
 FPS_RANGE = range(3, 26)
 DEFAULT_TIMER = 123                       # 8 kHz (patched by the app)
-MODES = {"bw": 0, "quarter": 1, "grey": 2, "colour": 3, "petscii": 4}
+MODES = {"bw": 0, "quarter": 1, "grey": 2, "colour": 3, "petscii": 4, "petscii_mono": 5}
 
 # name -> (template, target 0 = prg / 1 = easyflash, sound, mode or None[, format])
 VARIANTS: dict[str, tuple] = {
@@ -51,7 +51,7 @@ for _m in ("bw", "quarter"):
     VARIANTS[f"efn_{_m}"] = ("player_acx_template.asm", 1, 0, _m, 1)
     VARIANTS[f"efns_{_m}"] = ("player_acx_template.asm", 1, 1, _m, 1)
 # TURBO (fast byte format): program, EasyFlash, EasyFlash with sound
-for _m in ("bw", "quarter", "grey", "colour"):
+for _m in ("bw", "quarter", "grey", "colour", "petscii", "petscii_mono"):
     VARIANTS[f"turbo_{_m}"] = ("player_acx_template.asm", 0, 0, _m, 2)
     VARIANTS[f"eft_{_m}"] = ("player_acx_template.asm", 1, 0, _m, 2)
     VARIANTS[f"efts_{_m}"] = ("player_acx_template.asm", 1, 1, _m, 2)
@@ -83,7 +83,7 @@ def fill_template(fps: int, data_file: str, prg_file: str, player_file: str = "p
                  "@MODE@": str(MODES.get(mode, 0)), "@ENDMODE@": str(end_mode),
                  "@TARGET@": str(target), "@AUDIO@": str(sound),
                  "@TIMER@": str(timer), "@FORMAT@": str(fmt), "@ABANK@": "2", "@AENDBANK@": "3",
-                 "@AENDHI@": "$80"}.items():
+                 "@AENDHI@": "$80", "@LOWER@": "0", "@BGCOL@": "0", "@FGCOL@": "5"}.items():
         t = t.replace(k, v)
     return t
 
@@ -218,7 +218,17 @@ def build(acme: str, quality: str = "full") -> tuple[bytes, dict]:
             "quality": quality, "load_address": LOAD, "data_start": data_start,
             "vsync_hz": VSYNC_HZ, "fps_min": FPS_RANGE[0], "fps_max": FPS_RANGE[-1],
             "code_size": code_size, "fps_patches": patches}
+    _look_meta(meta, LOAD)
     return base, meta
+
+
+LOOK_NAMES = ("d018tab", "bgcol", "fgcol")
+
+
+def _look_meta(meta: dict, load: int) -> None:
+    """PETSCII: where the character set ($d018 values) and colours are."""
+    if all(n in _last_symbols for n in LOOK_NAMES):
+        meta["look_patch"] = {n: _last_symbols[n] - load for n in LOOK_NAMES}
 
 
 def build_cart(acme: str, quality: str) -> tuple[bytes, dict]:
@@ -238,6 +248,7 @@ def build_cart(acme: str, quality: str) -> tuple[bytes, dict]:
             "load_address": LOAD, "player_end": player_end,
             "code_size": player_end - LOAD, "vsync_hz": VSYNC_HZ,
             "fps_min": FPS_RANGE[0], "fps_max": FPS_RANGE[-1], "fps_patches": patches}
+    _look_meta(meta, LOAD)
     if sound:
         names = ("timer_lo", "timer_hi", "abank0", "aend_bank", "aend_hi")
         meta["sound_patch"] = {n: _last_symbols[n] - LOAD for n in names}

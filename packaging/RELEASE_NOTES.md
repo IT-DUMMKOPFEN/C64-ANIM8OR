@@ -39,8 +39,10 @@ app and choose *Open*, or allow it in *System Settings › Privacy & Security*.
   the 8580
 - **Speed check** (ACX): the app simulates the C64 and says whether it keeps up
 - **Nibble packer on the cartridge** too (black/white, full or quarter blocks)
-- **16-colour PETSCII**: all 256 characters of the C64 × 16 colours per cell,
-  with an adjustable stability
+- **PETSCII** with all 256 characters, "full PETSCII" (text preferred),
+  text + reversed, or letters/digits/signs only (lower/upper case set); each
+  in 16 colours, grey levels or one colour (text and background colour
+  selectable, default green on black); ACX and TURBO
 - **TURBO packer**: a fast byte format for high frame rates – the C64 only
   copies the cells that change. 25 fps with 8 kHz sound plays on time on the
   EasyFlash (ACX fell seconds behind); the data is 2–3× the ACX size

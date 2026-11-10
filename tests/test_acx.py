@@ -22,12 +22,14 @@ SYMTAB = {
     "grey": [0, 11, 12, 15, 1],
     "colour": list(range(16)),
 }
-TOP = {"bw": 2, "quarter": 16, "grey": 5, "colour": 16, "petscii": 256}
+TOP = {"bw": 2, "quarter": 16, "grey": 5, "colour": 16, "petscii": 256, "petscii_mono": 256}
 
 
 def video_like(mode: str, n: int, seed: int = 3) -> list[np.ndarray]:
     """Moving shapes, a panning background, some noise and repeated frames.
     PETSCII: 1000 characters followed by 1000 colours."""
+    if mode == "petscii_mono":
+        return [f.reshape(-1)[:1000].copy() for f in video_like("petscii", n, seed)]
     if mode == "petscii":
         ch = video_like("colour", n, seed)
         co = video_like("colour", n, seed + 1)
@@ -51,7 +53,7 @@ def video_like(mode: str, n: int, seed: int = 3) -> list[np.ndarray]:
 
 
 def expected_screens(frames, mode: str) -> list[bytes]:
-    if mode == "petscii":
+    if mode in ("petscii", "petscii_mono"):
         screens = [f.tobytes() for f in frames]
         return [screens[0]] + [b for a, b in zip(screens, screens[1:]) if b != a]
     tab = np.array(SYMTAB[mode], np.uint8)
@@ -256,7 +258,7 @@ class AcxEmulatorTest(unittest.TestCase):
         for mode in cruncher.MODES:
             frames = video_like(mode, 14)
             data, _ = cruncher.crunch(frames, mode)
-            fps = 3 if mode == "petscii" else 10     # (2000 cells of pure noise)
+            fps = 3 if mode.startswith("petscii") else 10     # (cells of pure noise)
             r = run_acx(prg.build_prg(data, fps, crunch_mode=mode), 150 if fps == 10 else 380)
             exp = expected_screens(frames, mode)
             if mode == "petscii":                     # characters + colour RAM

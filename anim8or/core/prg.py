@@ -31,14 +31,17 @@ PLAYER_FILES = {"full": "player", "quarter": "player_quarter",
                 "acx_bw": "player_acx_bw", "acx_quarter": "player_acx_quarter",
                 "acx_grey": "player_acx_grey", "acx_colour": "player_acx_colour",
                 "acx_petscii": "player_acx_petscii",
+                "acx_petscii_mono": "player_acx_petscii_mono",
                 "turbo_bw": "player_turbo_bw", "turbo_quarter": "player_turbo_quarter",
-                "turbo_grey": "player_turbo_grey", "turbo_colour": "player_turbo_colour"}
+                "turbo_grey": "player_turbo_grey", "turbo_colour": "player_turbo_colour",
+                "turbo_petscii": "player_turbo_petscii",
+                "turbo_petscii_mono": "player_turbo_petscii_mono"}
 # where the data must end for each player
 DATA_ENDS = {"full": DATA_START + DATA_LIMIT, "quarter": DATA_START + DATA_LIMIT,
              "acx_bw": 0xD000, "acx_quarter": 0xD000, "acx_grey": 0xC000, "acx_colour": 0xC000,
-             "acx_petscii": 0xD000,
+             "acx_petscii": 0xD000, "acx_petscii_mono": 0xD000,
              "turbo_bw": 0xD000, "turbo_quarter": 0xD000, "turbo_grey": 0xC000,
-             "turbo_colour": 0xC000}
+             "turbo_colour": 0xC000, "turbo_petscii": 0xD000, "turbo_petscii_mono": 0xD000}
 
 
 def player_key(quarter: bool = False, crunch_mode: str | None = None,
@@ -80,8 +83,20 @@ def player_code_size(quarter: bool = False, crunch_mode: str | None = None) -> i
     return _player_by_key(player_key(quarter, crunch_mode))[1]["code_size"]
 
 
+def apply_look(mem: bytearray, meta: dict, look: dict | None) -> None:
+    """PETSCII: character set and colours into the player (see build_player)."""
+    t = meta.get("look_patch")
+    if not t or not look:
+        return
+    if look.get("lower"):
+        mem[t["d018tab"]] |= 2
+        mem[t["d018tab"] + 1] |= 2
+    mem[t["bgcol"]] = look.get("bg", 0) & 15
+    mem[t["fgcol"]] = look.get("fg", 5) & 15
+
+
 def build_prg(data: bytes, fps: int, quarter: bool = False, crunch_mode: str | None = None,
-              end_mode: int = 0, turbo: bool = False) -> bytes:
+              end_mode: int = 0, turbo: bool = False, look: dict | None = None) -> bytes:
     """The .prg for nibble data (format v3, quarter=True: v4) or, with crunch_mode
     (bw, quarter, grey, colour), for ACX cruncher data.
 
@@ -104,4 +119,5 @@ def build_prg(data: bytes, fps: int, quarter: bool = False, crunch_mode: str | N
             mem[p["offset"]] = 1 if end_mode else 0
         else:  # pragma: no cover
             raise RuntimeError("unknown patch kind")
+    apply_look(mem, meta, look)
     return bytes([LOAD_ADDRESS & 0xFF, LOAD_ADDRESS >> 8]) + bytes(mem) + data

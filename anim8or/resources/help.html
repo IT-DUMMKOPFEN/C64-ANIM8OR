@@ -558,7 +558,24 @@ are realistic. The player uses the normal text mode (screens $0400 and $0C00);
 the colours are kept in a buffer behind each screen and copied to the colour RAM
 in the raster interrupt, at the moment the screens switch &ndash; only the cells
 that changed. The program starts with <code>SYS 5120</code>.</p>
-<p>The glyphs come from the C64 character ROM (upper case / graphics set).</p>
+<p><b>Characters.</b> Which characters may be used:</p>
+<table>
+<tr><td>All (graphics set)</td><td>all 256 characters of the upper case / graphics set</td></tr>
+<tr><td>Full PETSCII, text preferred</td><td>the same 256 characters, but letters, digits,
+signs and their reversed forms are preferred: a graphics character is only taken
+if it is clearly better (its gain counts 15&nbsp;% less)</td></tr>
+<tr><td>Text + reversed</td><td>the lower / upper case set: a&ndash;z, A&ndash;Z, digits,
+signs and their reversed forms &ndash; no graphics characters</td></tr>
+<tr><td>Letters, digits, signs</td><td>the same without the reversed forms: the picture
+is drawn in text only</td></tr>
+</table>
+<p><b>Colours:</b> 16 colours or grey levels (black, three greys, white) &ndash; a colour
+per character &ndash; or <b>one colour</b> for all characters (default green). The
+background can be chosen too (default black). In one colour a frame is only
+the 1000 characters: about half the data, and the colour RAM is never touched.
+The app writes the character set ($D018) and the colours into the player.
+PETSCII works with the ACX cruncher and with TURBO.</p>
+<p>The glyphs come from the C64 character ROM (both sets).</p>
 <h3><a name="steady"></a>Flicker filter</h3>
 <p>Videos often make cells flicker between two values for a single frame
 (threshold noise, dithering, compression artefacts). The <b>flicker filter</b>

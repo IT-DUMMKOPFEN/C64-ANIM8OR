@@ -42,6 +42,10 @@ class UiTest(unittest.TestCase):
         w.ask_cb.setChecked(False)
         w.steady_combo.setCurrentIndex(0)
         w.reset_fx()
+        w.petset_combo.setCurrentIndex(0)
+        w.petscheme_combo.setCurrentIndex(0)
+        w.fg_combo.setCurrentIndex(5)
+        w.bg_combo.setCurrentIndex(0)
         w.resize(1360, 860)
         w.show()
         self.app.processEvents()
@@ -231,6 +235,16 @@ class UiTest(unittest.TestCase):
         w.frame_slider.setValue(r.frames // 2)
         self.shot(w, "14_petscii")
         size = r.size
+        w.petset_combo.setCurrentIndex(2)                       # text + reversed
+        w.petscheme_combo.setCurrentIndex(2)                    # one colour
+        self.assertTrue(w.fg_combo.isVisibleTo(w))
+        self.assertEqual(w.result.settings.crunch_mode, "petscii_mono")
+        self.assertEqual(w.result.settings.look, {"lower": True, "bg": 0, "fg": 5})
+        self.assertEqual(len(cruncher.decode(w.result.data, "petscii_mono")[0][0]), 1000)
+        self.shot(w, "17_petscii_text_mono")
+        with tempfile.TemporaryDirectory() as d:
+            files = w.export_to(Path(d), "mono")
+            self.assertTrue(files.prg.exists())
         w.steady_combo.setCurrentIndex(2)                       # a change must last 3 frames
         self.assertEqual(w.result.settings.steady, 3)
         self.assertLessEqual(w.result.size, size)
@@ -247,8 +261,7 @@ class UiTest(unittest.TestCase):
         r = w.result
         self.assertEqual((r.settings.packer, r.settings.crunch_mode), ("turbo", "colour"))
         self.assertIn("keeps up", w.fps_warning.text())
-        self.assertFalse(w.colours_combo.model().item(
-            3).isEnabled())                                  # PETSCII needs ACX
+        self.assertTrue(w.colours_combo.model().item(3).isEnabled())   # PETSCII too
         self.assertEqual(len(turbo.decode(r.data, "colour")[0][0]), 1000)
         with tempfile.TemporaryDirectory() as d:
             files = w.export_to(Path(d), "turbo")

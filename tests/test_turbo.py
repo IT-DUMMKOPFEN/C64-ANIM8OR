@@ -42,8 +42,8 @@ class FormatTest(unittest.TestCase):
         s = project.Settings(packer="turbo", colours="colour")
         self.assertEqual(s.crunch_mode, "colour")
         project.Settings(packer="turbo", quality="quarter")
-        with self.assertRaises(ValueError):
-            project.Settings(packer="turbo", colours="petscii")
+        s = project.Settings(packer="turbo", colours="petscii", petscii_scheme="mono")
+        self.assertEqual(s.crunch_mode, "petscii_mono")
         self.assertGreater(project.data_limit(project.Settings(packer="turbo")), 45000)
 
 
@@ -51,17 +51,21 @@ class PlayerTest(unittest.TestCase):
     def test_program_players_at_25_fps(self):
         for mode in turbo.MODES:
             frames = video_like(mode, 24)
+            fps = 6 if mode == "petscii" else 25          # (2000 cells of pure noise)
             data, st = turbo.crunch(frames, mode)
-            r = run_acx(prg.build_prg(data, 25, crunch_mode=mode, turbo=True), 130)
+            r = run_acx(prg.build_prg(data, fps, crunch_mode=mode, turbo=True),
+                        130 if fps == 25 else 450)
             exp = expected_screens(frames, mode)
-            self.assertEqual(r.shown[:len(exp)], exp, mode)
-            self.assertEqual(r.shown[len(exp)], exp[0], mode)          # it loops
+            shown = [a + b for a, b in zip(r.shown, r.colours)] if mode == "petscii" \
+                else r.shown
+            self.assertEqual(shown[:len(exp)], exp, mode)
+            self.assertEqual(shown[len(exp)], exp[0], mode)              # it loops
             self.assertEqual(r.visible_changed_midframe, 0, mode)
             # (first two frames are complete; afterwards on time)
-            late = turbo_late(r.switches[:len(exp)], st.frame_info, 25)
+            late = turbo_late(r.switches[:len(exp)], st.frame_info, fps)
             self.assertLessEqual(max(late), 1, (mode, late))
             self.assertEqual(late[-1], 0, (mode, late))
-            rep = speed.check(st.frame_info, "turbo_" + mode, 25)
+            rep = speed.check(st.frame_info, "turbo_" + mode, fps)
             self.assertTrue(rep.ok, (mode, rep))
 
     def test_easyflash_with_sound(self):

@@ -67,8 +67,19 @@ COLOURS_TEXT = {
     "bw": "Black / white",
     "grey": "Grey  ·  black, 3 greys, white",
     "colour": "16 colours",
-    "petscii": "16-colour PETSCII  ·  all characters",
+    "petscii": "PETSCII characters",
 }
+
+PETSCII_SET_TEXT = {
+    "all": "Characters: all (graphics set)",
+    "full": "Characters: full PETSCII, text preferred",
+    "text": "Characters: text + reversed (no graphics)",
+    "chars": "Characters: letters, digits, signs only",
+}
+PETSCII_SCHEME_TEXT = {"colour": "16 colours", "grey": "Grey levels", "mono": "One colour"}
+C64_COLOUR_NAMES = ("black", "white", "red", "cyan", "purple", "green", "blue", "yellow",
+                    "orange", "brown", "light red", "dark grey", "grey", "light green",
+                    "light blue", "light grey")
 
 
 def fmt_time(t: float) -> str:
@@ -135,6 +146,19 @@ class MainWindow(QMainWindow):
         saved = self.settings_store.value("colours")
         if saved in project.COLOUR_MODES:
             self.set_colours(saved)
+        from ..core import petscii as petmod
+        for k, w, allowed in (("petscii_set", self.petset_combo, petmod.CHARSETS),
+                              ("petscii_scheme", self.petscheme_combo, petmod.SCHEMES)):
+            v = self.settings_store.value(k)
+            if v in allowed:
+                w.setCurrentIndex(allowed.index(v))
+        for k, w in (("fg", self.fg_combo), ("bg", self.bg_combo)):
+            try:
+                v = int(self.settings_store.value(k, -1))
+            except (TypeError, ValueError):
+                v = -1
+            if 0 <= v <= 15:
+                w.setCurrentIndex(v)
         try:
             saved_steady = int(self.settings_store.value("steady", 1))
         except (TypeError, ValueError):
@@ -386,6 +410,28 @@ class MainWindow(QMainWindow):
             "the new choice is at most this much better. Higher = calmer picture, "
             "smaller data and a faster C64; 0 = always the best character.")
         self.stability_spin.valueChanged.connect(lambda *_: self._changed())
+        from ..core import petscii as petmod
+        self.petset_combo = QComboBox()
+        for k in petmod.CHARSETS:
+            self.petset_combo.addItem(PETSCII_SET_TEXT[k], k)
+        self.petset_combo.setToolTip(
+            "Which characters: all 256 of the upper case / graphics set; the same with "
+            "text characters preferred; or the lower / upper case set - letters, digits "
+            "and signs with their reversed forms, or without them.")
+        self.petscheme_combo = QComboBox()
+        for k in petmod.SCHEMES:
+            self.petscheme_combo.addItem(PETSCII_SCHEME_TEXT[k], k)
+        self.petscheme_combo.setToolTip("A colour per character (16 colours or grey levels), "
+                                        "or all characters in one colour")
+        self.fg_combo = QComboBox()
+        self.bg_combo = QComboBox()
+        for c, name in enumerate(C64_COLOUR_NAMES):
+            self.fg_combo.addItem(f"Text: {name}", c)
+            self.bg_combo.addItem(f"Background: {name}", c)
+        self.fg_combo.setCurrentIndex(petmod.DEFAULT_FG)
+        self.bg_combo.setCurrentIndex(petmod.DEFAULT_BG)
+        for w in (self.petset_combo, self.petscheme_combo, self.fg_combo, self.bg_combo):
+            w.currentIndexChanged.connect(self._petscii_look_changed)
         self.steady_combo = QComboBox()
         self.steady_combo.addItem("Flicker filter: off", 1)
         for n in project.STEADY[1:]:
@@ -403,6 +449,10 @@ class MainWindow(QMainWindow):
         v.addWidget(self.packer_combo)
         v.addWidget(self.packer_hint)
         v.addWidget(self.colours_combo)
+        v.addWidget(self.petset_combo)
+        v.addWidget(self.petscheme_combo)
+        v.addWidget(self.fg_combo)
+        v.addWidget(self.bg_combo)
         v.addWidget(self.stability_spin)
         v.addWidget(self.steady_combo)
         v.addWidget(self.ask_cb)
@@ -670,7 +720,18 @@ class MainWindow(QMainWindow):
                                 target=self.target(), sound=self.sound(),
                                 stability=float(self.stability_spin.value()),
                                 steady=int(self.steady_combo.currentData() or 1),
-                                fx=self.sound_fx())
+                                fx=self.sound_fx(),
+                                petscii_set=self.petset_combo.currentData() or "all",
+                                petscii_scheme=self.petscheme_combo.currentData() or "colour",
+                                fg=int(self.fg_combo.currentData() or 0),
+                                bg=int(self.bg_combo.currentData() or 0))
+
+    def _petscii_look_changed(self, *_args) -> None:
+        for k, w in (("petscii_set", self.petset_combo), ("petscii_scheme", self.petscheme_combo),
+                     ("fg", self.fg_combo), ("bg", self.bg_combo)):
+            self.settings_store.setValue(k, w.currentData())
+        self._update_mode_widgets()
+        self._changed()
 
     def sound_fx(self) -> audio.SoundFx:
         return audio.SoundFx(volume_db=float(self.s_volume.value()),
@@ -798,6 +859,7 @@ class MainWindow(QMainWindow):
         ef = self.target() == "easyflash"
         has_audio = bool(self.clip is not None and getattr(self.clip, "has_audio", False))
         self.sound_combo.setEnabled(ef and has_audio)
+        self.sound_box.setVisible(ef and has_audio)
         self.sound_box.setEnabled(ef and has_audio and self.sound() != "off")
         if not ef:
             self.sound_hint.setText("Sound is possible on the EasyFlash cartridge.")
@@ -812,15 +874,19 @@ class MainWindow(QMainWindow):
         for i, k in enumerate(project.COLOUR_MODES):
             item = model.item(i)
             if item is not None:
-                item.setEnabled(k == "bw" or (acx and not (k == "petscii"
-                                                          and self.packer() == "turbo")))
+                item.setEnabled(k == "bw" or acx)
         qmodel = self.quality_combo.model()
         qitem = qmodel.item(project.QUALITIES.index("quarter"))
         if qitem is not None:
             qitem.setEnabled(self.colours() == "bw")
         loaded = self.clip is not None
         self.ask_cb.setEnabled(acx or ef)
-        self.stability_spin.setVisible(self.colours() == "petscii")
+        pet = self.colours() == "petscii"
+        self.stability_spin.setVisible(pet)
+        self.petset_combo.setVisible(pet)
+        self.petscheme_combo.setVisible(pet)
+        self.fg_combo.setVisible(pet and self.petscheme_combo.currentData() == "mono")
+        self.bg_combo.setVisible(pet)
         self.packer_hint.setText(PACKER_HINT[self.packer()])
         bw = self.colours() == "bw"
         self.auto_cb.setText("Automatic threshold" if bw else
@@ -829,7 +895,15 @@ class MainWindow(QMainWindow):
         self.auto_cb.setEnabled(loaded and self.colours() == "bw" or
                                 loaded and self.colours() == "grey")
         self.s_threshold.setEnabled(loaded and bw and not self.auto_cb.isChecked())
-        self.c64_pane.title.setText(PANE_TITLE[self._mode_key()])
+        title = PANE_TITLE[self._mode_key()]
+        if self._mode_key() == "petscii":
+            title = "C64 RESULT  ·  PETSCII  ·  " + {
+                "all": "ALL CHARACTERS", "full": "FULL, TEXT PREFERRED",
+                "text": "TEXT + REVERSED", "chars": "LETTERS, DIGITS, SIGNS"}[
+                self.petset_combo.currentData() or "all"] + "  ·  " + {
+                "colour": "16 COLOURS", "grey": "GREY", "mono": "ONE COLOUR"}[
+                self.petscheme_combo.currentData() or "colour"]
+        self.c64_pane.title.setText(title)
         self.export_btn.setText("Export ASM + CRT…" if ef else "Export ASM + PRG…")
 
     def apply_settings(self, s: project.Settings) -> None:
@@ -882,8 +956,7 @@ class MainWindow(QMainWindow):
 
     def _packer_changed(self, *_args) -> None:
         self.settings_store.setValue("packer", self.packer())
-        if self.packer() == "nibble" and self.colours() != "bw" or \
-                self.packer() == "turbo" and self.colours() == "petscii":
+        if self.packer() == "nibble" and self.colours() != "bw":
             self._updating_combo(lambda: self.set_colours("bw"))
         self._update_mode_widgets()
         self._fps_warning()
@@ -906,8 +979,7 @@ class MainWindow(QMainWindow):
 
     def _colours_changed(self, *_args) -> None:
         c = self.colours()
-        if c != "bw" and self.packer() == "nibble" or \
-                c == "petscii" and self.packer() == "turbo":  # e.g. set by code
+        if c != "bw" and self.packer() == "nibble":           # e.g. set by code
             self._updating_combo(lambda: self.set_packer("acx"))
         if c != "bw" and self.quality() != "full":
             self._updating_combo(lambda: self.set_quality("full"))
@@ -1048,7 +1120,8 @@ class MainWindow(QMainWindow):
         else:
             self._set_mem_state("ok", "✔ Fits into the C64")
         q = {"bw": "black/white", "quarter": "quarter blocks", "grey": "grey",
-             "colour": "16 colours", "petscii": "PETSCII"}[r.settings.crunch_mode]
+             "colour": "16 colours", "petscii": "PETSCII",
+             "petscii_mono": "PETSCII"}[r.settings.crunch_mode]
         pk = {"acx": "ACX", "turbo": "TURBO"}.get(r.settings.packer, "nibble")
         if r.settings.target == "easyflash":
             pk += "  ·  EasyFlash"
@@ -1175,7 +1248,8 @@ class MainWindow(QMainWindow):
             extra = (f"threshold {r.threshold}"
                      f"{' (auto)' if r.settings.adj.auto_threshold else ''}")
         else:
-            self.c64_pane.view.set_image(rgb_to_qimage(symbols_to_rgb(r.bits[i], cm)),
+            self.c64_pane.view.set_image(rgb_to_qimage(symbols_to_rgb(r.bits[i], cm,
+                                                                      r.settings.look)),
                                          smooth=False)
             extra = {"grey": "5 grey levels", "colour": "16 C64 colours",
                      "petscii": "PETSCII characters"}[cm]
@@ -1221,12 +1295,13 @@ class MainWindow(QMainWindow):
                 files = exporter.export_easyflash(
                     r.data, r.bits, r.settings.fps, folder, base, title=title,
                     crunch_mode=r.settings.crunch_mode, quarter=r.quarter, period=period,
-                    sound=sound, end_mode=self.end_mode(), nibble=fmt)
+                    sound=sound, end_mode=self.end_mode(), nibble=fmt, look=r.settings.look)
             else:
                 files = exporter.export(r.data, r.bits, r.settings.fps, folder, base,
                                         title=title, quarter=r.quarter,
                                         crunch_mode=r.settings.crunch_mode if acx else None,
-                                        end_mode=self.end_mode(), turbo_fmt=fmt == 2)
+                                        end_mode=self.end_mode(), turbo_fmt=fmt == 2,
+                                        look=r.settings.look)
         except (exporter.ExportError, OSError) as e:
             self._error("Export failed", str(e))
             return None

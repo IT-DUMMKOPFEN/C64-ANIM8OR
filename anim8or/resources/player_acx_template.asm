@@ -91,6 +91,7 @@ VSYNC_HZ   = 50         ; video frames per second: PAL = 50, NTSC = 60
 END_MODE   = @ENDMODE@          ; at the end: 0 = start again, 1 = ask PLAY AGAIN? (Y/N)
 MODE       = @MODE@          ; 0 = black/white, 1 = quarter blocks, 2 = grey, 3 = colour,
                         ; 4 = PETSCII (character + colour per cell)
+                        ; 5 = PETSCII in one colour (characters only)
                         ; (must match the data - set by C64-ANIM8OR)
 ZP         = $02        ; first of 16 zero-page bytes used by the player
 TARGET     = @TARGET@          ; 0 = program (.prg), 1 = EasyFlash cartridge (.crt)
@@ -104,8 +105,8 @@ FORMAT     = @FORMAT@          ; 0 = ACX cruncher data, 1 = ANIM8OR nibble packe
 !if FPS < 1 or FPS > VSYNC_HZ {
     !error "FPS must be between 1 and VSYNC_HZ"
 }
-!if MODE < 0 or MODE > 4 {
-    !error "MODE must be 0..4"
+!if MODE < 0 or MODE > 5 {
+    !error "MODE must be 0..5"
 }
 
 !if AUDIO and TARGET = 0 {
@@ -114,9 +115,7 @@ FORMAT     = @FORMAT@          ; 0 = ACX cruncher data, 1 = ANIM8OR nibble packe
 !if FORMAT = 1 and (TARGET = 0 or MODE > 1) {
     !error "the nibble format is used here only on the EasyFlash, black/white or quarter blocks"
 }
-!if FORMAT = 2 and MODE > 3 {
-    !error "TURBO: black/white, quarter blocks, grey or colour"
-}
+
 
 !cpu 6510
 !if TARGET = 0 {
@@ -133,13 +132,19 @@ MODE_QUARTER = 1
 MODE_GREY    = 2
 MODE_COLOUR  = 3
 MODE_PETSCII = 4
+MODE_PETMONO = 5
 
 BITMAP = (MODE = MODE_GREY) or (MODE = MODE_COLOUR)   ; these use the bitmap mode
-PETSCII = (MODE = MODE_PETSCII)
+PETSCII = (MODE = MODE_PETSCII) or (MODE = MODE_PETMONO)
+PETCOL  = (MODE = MODE_PETSCII)         ; with a colour per cell
 ; PETSCII: every cell is a character (any of the 256) with its own colour. The
 ; frames have 2000 cells: the 1000 characters, then the 1000 colours. Each
 ; text screen is followed by its colour buffer ($0400 + $07e8, $0c00 + $0fe8);
 ; the colours go into the colour RAM when the screen is switched (STEP 7).
+; PETSCII in one colour: only the 1000 characters; the colour RAM holds the
+; one colour (fgcol). The character set (upper case / graphics or lower /
+; upper case) is chosen by the app: it writes the two $d018 values
+; (d018tab), the background (bgcol) and the colour (fgcol) into the player.
 
 !if BITMAP {
 ; ---- bitmap modes: VIC bank 3 ($c000-$ffff) ---------------------------------
@@ -170,7 +175,7 @@ DATA_END   = $d000
 !if MODE = MODE_COLOUR  { LIT_BITS = 4 }
 !if PETSCII             { LIT_BITS = 8 }
 
-!if PETSCII {
+!if PETCOL {
 CELLS       = 2000
 COLBUF      = 1000      ; the colour buffer follows the screen
 } else {
@@ -270,8 +275,11 @@ start:                                  ; = $080d (PETSCII: $1400)
         lda $dd0d
         lda #0
         sta $d01a                       ; no raster IRQ while we set up
-        sta $d020                       ; black border
-        sta $d021                       ; black background
+!if PETSCII {
+        lda bgcol                       ; the background colour (set by the app)
+}
+        sta $d020                       ; border and background
+        sta $d021
         sta $d015                       ; no sprites
 
 ; ---- 3.1  VIC bank and display mode ---------------------------------------------
@@ -322,7 +330,7 @@ start:                                  ; = $080d (PETSCII: $1400)
         inc cp+1
         bne -                           ; up to $ffff
 } else {
-!if PETSCII {
+!if PETCOL {
 ; ---- 3.3  Colour buffers and colour RAM: black ------------------------------------
         lda #0
 -       sta SCREEN_A+COLBUF,x
@@ -337,10 +345,14 @@ start:                                  ; = $080d (PETSCII: $1400)
         bne -
 }
 ; ---- 3.3  Colour RAM: the colour of the filled characters ---------------------
-!if PETSCII {
+!if PETCOL {
         lda #0
 } else {
+!if PETSCII {
+        lda fgcol                       ; PETSCII in one colour
+} else {
         lda #1                          ; white
+}
 }
 -       sta $d800,x
         sta $d900,x
@@ -349,7 +361,7 @@ start:                                  ; = $080d (PETSCII: $1400)
         inx
         bne -
 }
-        lda #D018_A
+        lda d018tab
         sta $d018
         lda #D011_ON
         sta $d011
@@ -366,7 +378,7 @@ start:                                  ; = $080d (PETSCII: $1400)
         sta cbase
         lda #VSYNC_HZ - FPS             ; the first frame is shown at once
         sta acc
-!if FORMAT = 2 and MODE != MODE_BW {
+!if FORMAT = 2 and MODE != MODE_BW and MODE != MODE_PETMONO {
 ; ---- 3.4  TURBO: tables data byte -> the screen bytes of its two cells ----------
         ldx #0
 -       txa
@@ -374,6 +386,12 @@ start:                                  ; = $080d (PETSCII: $1400)
         lsr
         lsr
         lsr
+!if PETSCII {
+        sta hitab,x                     ; PETSCII colours: the nibbles themselves
+        txa
+        and #15
+        sta lotab,x
+} else {
         tay
         lda symtab,y
         sta hitab,x
@@ -382,6 +400,7 @@ start:                                  ; = $080d (PETSCII: $1400)
         tay
         lda symtab,y
         sta lotab,x
+}
         inx
         bne -
 }
@@ -470,7 +489,7 @@ frame:
         lda dst+1
         adc #>CELLS
         sta endp+1
-!if PETSCII {
+!if PETCOL {
         lda #<COLBUF                    ; where the colours of this frame start
         sta colstart
         lda dst+1
@@ -567,6 +586,7 @@ frame:
         lda num+1
         sta cnt+1
         ldy #0
+!if PETCOL {
         lda dst+1                       ; dst below the colour buffer?
         cmp colstart+1
         bcc .chars
@@ -574,6 +594,7 @@ frame:
         lda dst
         cmp colstart
         bcs .litloop
+}
 .chars: jsr getbyte                     ; a character: the byte itself
         sta (dst),y
         iny
@@ -714,7 +735,7 @@ frame:
         bcc +
         inc dst+1
 +
-!if PETSCII {
+!if PETCOL {
         lda dst                         ; a run up to the first colour: any
         cmp colstart                    ; token may follow (as at the start)
         bne +
@@ -992,6 +1013,19 @@ frame:
 +       sec
         sbc #1
         sta nextextra                   ; extra ticks = H - 1
+!if PETCOL {
+        lda #0                          ; PETSCII: the colour spans of this
+        sta ncur                        ; frame, for the colour RAM (colupd)
+        sta fullcur
+        sta cbase
+        lda dst+1
+        sta hbase
+        clc
+        adc #>COLBUF
+        sta colstart+1
+        lda #<COLBUF
+        sta colstart
+}
 .span:  ldy #0
         lda (cp),y                      ; S
         sta tmp
@@ -1013,6 +1047,53 @@ frame:
         sta .rd+1
         lda cp+1
         sta .rd+2
+!if PETSCII {
+        sta .rdc+2
+        lda cp
+        sta .rdc+1
+!if PETCOL {
+        lda dst+1                       ; a span of colours?
+        cmp colstart+1
+        bcc .chars
+        bne .colours
+        lda dst
+        cmp colstart
+        bcs .colours
+}
+.chars: ldx #0                          ; characters: one byte each
+        ldy #0
+.cl:
+.rdc:   lda $ffff,x
+        sta (dst),y
+        iny
+        inx
+        cpx len
+        bne .cl
+        stx cnt
+        jmp .copied
+!if PETCOL {
+.colours:
+        ldx ncur                        ; note the span for the colour RAM
+        cpx #SPANS
+        bcc +
+        lda #1                          ; too many: all colours
+        sta fullcur
+        bne .c0
++       lda dst
+        sta ss_lo,x
+        lda dst+1
+        sta ss_hi,x
+        clc
+        lda dst
+        adc len
+        sta se_lo,x
+        lda dst+1
+        adc #0
+        sta se_hi,x
+        inc ncur
+.c0:
+}
+}
         lda len
 !if MODE = MODE_BW {
         lsr
@@ -1390,7 +1471,7 @@ show:   lda shown
         tax
         lda d018tab,x
         sta $d018                       ; show the new frame
-!if PETSCII {
+!if PETCOL {
         jsr colupd                      ; ... and its colours
 }
         lda #0
@@ -1538,7 +1619,7 @@ replay:                                 ; dst = first cell of the hidden screen
 
 }
 
-!if PETSCII {
+!if PETCOL {
 ; ---- 7.1  colupd: the colours of the frame just switched on -> colour RAM -----
 ; Called by the interrupt right after the switch (raster line 251, below the
 ; picture). Only the stretches of new cells of the frame (6.7) that lie in
@@ -1761,7 +1842,8 @@ question_end:
 ; STEP 9 - TABLES AND VARIABLES
 ; =============================================================================
 !zone tables
-d018tab: !byte D018_A, D018_B
+LOOK_LOWER = @LOWER@    ; PETSCII: 1 = lower / upper case character set ($d018 + 2)
+d018tab: !byte D018_A + 2 * LOOK_LOWER, D018_B + 2 * LOOK_LOWER
 
 ; symbol -> screen byte
 !if MODE = MODE_BW {
@@ -1779,6 +1861,8 @@ symtab: !byte 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15
 }
 !if PETSCII {
 symtab: !byte $20                       ; (not used: characters and colours are raw)
+bgcol:  !byte @BGCOL@                         ; background and border (set by the app)
+fgcol:  !byte @FGCOL@                         ; one colour: the characters (set by the app)
 }
 
 ready:     !byte 0      ; 1 = a finished frame waits in the hidden screen

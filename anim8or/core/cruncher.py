@@ -56,9 +56,10 @@ import numpy as np
 CELLS = 1000
 SCR_W = 40
 
-MODES = ("bw", "quarter", "grey", "colour", "petscii")
-LIT_BITS = {"bw": 1, "quarter": 4, "grey": 3, "colour": 4, "petscii": 8}
-SYMBOLS = {"bw": 2, "quarter": 16, "grey": 5, "colour": 16, "petscii": 256}
+MODES = ("bw", "quarter", "grey", "colour", "petscii", "petscii_mono")
+LIT_BITS = {"bw": 1, "quarter": 4, "grey": 3, "colour": 4, "petscii": 8, "petscii_mono": 8}
+SYMBOLS = {"bw": 2, "quarter": 16, "grey": 5, "colour": 16, "petscii": 256,
+           "petscii_mono": 256}
 
 
 def planes(mode: str) -> list[tuple[int, int, int]]:

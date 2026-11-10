@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import numpy as np
+
 import re
 from dataclasses import dataclass
 from datetime import date
@@ -12,12 +14,14 @@ from . import cruncher, decoder, easyflash, packer, prg, turbo
 from .imageproc import quarter_symbols
 from .prg import RESOURCES, build_prg
 
-ACX_MODE_NUMBER = {"bw": 0, "quarter": 1, "grey": 2, "colour": 3, "petscii": 4}
+ACX_MODE_NUMBER = {"bw": 0, "quarter": 1, "grey": 2, "colour": 3, "petscii": 4,
+                   "petscii_mono": 5}
 MODE_TEXT = {"bw": "black/white, full blocks 40 x 25",
              "quarter": "black/white, quarter blocks 80 x 50",
              "grey": "5 grey levels, 40 x 25 cells (bitmap mode)",
              "colour": "16 colours, 40 x 25 cells (bitmap mode)",
-             "petscii": "16-colour PETSCII, 256 characters + colour per cell"}
+             "petscii": "PETSCII, a character + a colour per cell",
+             "petscii_mono": "PETSCII in one colour, a character per cell"}
 
 
 class ExportError(Exception):
@@ -48,7 +52,7 @@ def files_for(folder: Path, base: str) -> ExportFiles:
 def player_source(fps: int, base: str, title: str, quarter: bool = False,
                   crunch_mode: str | None = None, end_mode: int = 0, target: int = 0,
                   sound: bool = False, timer: int = 123, abank: int = 2, aend_bank: int = 3,
-                  aend_hi: int = 0x80, fmt: int = 0) -> str:
+                  aend_hi: int = 0x80, fmt: int = 0, look: dict | None = None) -> str:
     if crunch_mode is not None or target == 1:
         name = "player_acx_template.asm"
     else:
@@ -62,7 +66,10 @@ def player_source(fps: int, base: str, title: str, quarter: bool = False,
               "@TARGET@": str(target), "@AUDIO@": str(1 if sound else 0),
               "@TIMER@": str(timer), "@FORMAT@": str(fmt), "@ABANK@": str(abank),
               "@AENDBANK@": str(aend_bank),
-              "@AENDHI@": f"${aend_hi:02x}"}
+              "@AENDHI@": f"${aend_hi:02x}",
+              "@LOWER@": str(int((look or {}).get("lower", 0))),
+              "@BGCOL@": str((look or {}).get("bg", 0)),
+              "@FGCOL@": str((look or {}).get("fg", 5))}
     for k, v in values.items():
         t = t.replace(k, v)
     return t
@@ -111,15 +118,20 @@ def verify(data: bytes, bits, quarter: bool = False, crunch_mode: str | None = N
             decoded = decoder.expand(decoder.decode(data, quarter=quarter))
     except (decoder.DecodeError, cruncher.DecodeError, turbo.DecodeError) as e:
         raise ExportError(f"internal check failed: {e}") from e
-    cells = quarter_symbols(bits) if quarter else bits
-    expected = [f.tobytes() for f in cells]
+    expected = [f.tobytes() for f in _cells(bits, quarter, crunch_mode)]
     if decoded != expected:
         raise ExportError("internal check failed: the packed data does not decode to the frames")
 
 
+def _cells(bits, quarter: bool, crunch_mode: str | None):
+    if crunch_mode == "petscii_mono" and np.asarray(bits).ndim == 4:
+        return np.asarray(bits)[:, 0]                       # the characters only
+    return quarter_symbols(bits) if quarter else bits
+
+
 def export(data: bytes, bits, fps: int, folder: str | Path, base: str,
            title: str = "", quarter: bool = False, crunch_mode: str | None = None,
-           end_mode: int = 0, turbo_fmt: bool = False) -> ExportFiles:
+           end_mode: int = 0, turbo_fmt: bool = False, look: dict | None = None) -> ExportFiles:
     """Write the three files.
 
     quarter=True: quarter-block data (format v4) and its player.
@@ -144,9 +156,10 @@ def export(data: bytes, bits, fps: int, folder: str | Path, base: str,
                                           turbo_fmt),
                               encoding="utf-8", newline="\n")
     files.player_asm.write_text(player_source(fps, base, title, quarter, crunch_mode, end_mode,
-                                              fmt=2 if turbo_fmt else 0),
+                                              fmt=2 if turbo_fmt else 0, look=look),
                                 encoding="utf-8", newline="\n")
-    files.prg.write_bytes(build_prg(data, fps, quarter, crunch_mode, end_mode, turbo=turbo_fmt))
+    files.prg.write_bytes(build_prg(data, fps, quarter, crunch_mode, end_mode, turbo=turbo_fmt,
+                                    look=look))
     return files
 
 
@@ -219,8 +232,7 @@ def build_scripts(base: str, banks: int) -> tuple[str, str]:
 
 def verify_cart(data: bytes, bits, crunch_mode: str, quarter: bool, nibble: bool = False) -> None:
     """The picture stream must decode to the frames that went in."""
-    cells = quarter_symbols(bits) if quarter else bits
-    expected = [f.tobytes() for f in cells]
+    expected = [f.tobytes() for f in _cells(bits, quarter, crunch_mode)]
     try:
         if nibble == 2:
             decoded = turbo.expand(turbo.decode(data, crunch_mode, bank=easyflash.BANK_SIZE))
@@ -237,7 +249,8 @@ def verify_cart(data: bytes, bits, crunch_mode: str, quarter: bool, nibble: bool
 def export_easyflash(data: bytes, bits, fps: int, folder: str | Path, base: str,
                      title: str = "", crunch_mode: str = "bw", quarter: bool = False,
                      period: int | None = None, sound: bytes | None = None,
-                     end_mode: int = 1, nibble: bool = False) -> CartFiles:
+                     end_mode: int = 1, nibble: bool = False,
+                     look: dict | None = None) -> CartFiles:
     """Write NAME.crt, NAME_cart.asm (builds the .crt with ACME), NAME_player.asm,
     NAME_data.bin (picture, then the sound from a new bank) and the build scripts.
     data: the picture stream; sound: packed 4-bit samples (None = no sound);
@@ -264,7 +277,7 @@ def export_easyflash(data: bytes, bits, fps: int, folder: str | Path, base: str,
         player_source(fps, base, title, quarter, crunch_mode, end_mode, target=1,
                       sound=bool(snd), timer=timer, abank=lay.sound_bank or 2,
                       aend_bank=lay.end_bank or 3, aend_hi=lay.end_hi or 0x80,
-                      fmt=int(nibble)),
+                      fmt=int(nibble), look=look),
         encoding="utf-8", newline="\n")
     files.cart_asm.write_text(cart_source(base, title, banks, name), encoding="utf-8",
                               newline="\n")
@@ -274,5 +287,5 @@ def export_easyflash(data: bytes, bits, fps: int, folder: str | Path, base: str,
     files.build_sh.chmod(0o755)
     files.build_bat.write_bytes(bat.encode("ascii"))
     files.crt.write_bytes(easyflash.build_crt(data, crunch_mode, fps, snd, timer,
-                                              end_mode, title, nibble))
+                                              end_mode, title, nibble, look))
     return files

@@ -116,6 +116,10 @@ class Settings:
     target: str = DEFAULT_TARGET          # "prg" or "easyflash"
     sound: str = DEFAULT_SOUND            # "off", "4k", "6k", "8k" (EasyFlash only)
     fx: audio.SoundFx = field(default_factory=audio.SoundFx)   # how the sound is prepared
+    petscii_set: str = "all"              # PETSCII: "all", "full", "text", "chars"
+    petscii_scheme: str = "colour"        # PETSCII: "colour", "grey", "mono"
+    fg: int = 5                           # PETSCII in one colour: the characters (green)
+    bg: int = 0                           # PETSCII: the background (black)
 
     def __post_init__(self):
         if self.packer not in PACKERS or self.colours not in COLOUR_MODES \
@@ -124,12 +128,14 @@ class Settings:
             raise ValueError("bad settings")
         if self.colours != "bw" and (self.packer == "nibble" or self.quality != "full"):
             raise ValueError("grey and colour need the cruncher and full blocks")
-        if self.packer == "turbo" and self.colours == "petscii":
-            raise ValueError("PETSCII needs the ACX cruncher")
         if self.sound != "off" and self.target != "easyflash":
             raise ValueError("sound only on the EasyFlash cartridge")
         if self.steady not in STEADY:
             raise ValueError("bad flicker filter")
+        from . import petscii
+        if self.petscii_set not in petscii.CHARSETS or self.petscii_scheme not in petscii.SCHEMES \
+                or not 0 <= self.fg <= 15 or not 0 <= self.bg <= 15:
+            raise ValueError("bad PETSCII settings")
 
     @property
     def period(self) -> int | None:
@@ -143,9 +149,19 @@ class Settings:
     @property
     def crunch_mode(self) -> str:
         """The cruncher mode: bw, quarter, grey or colour."""
+        if self.colours == "petscii" and self.petscii_scheme == "mono":
+            return "petscii_mono"
         if self.colours != "bw":
             return self.colours
         return "quarter" if self.quarter else "bw"
+
+    @property
+    def look(self) -> dict | None:
+        """PETSCII: character set and colours for the player."""
+        if self.colours != "petscii":
+            return None
+        from . import petscii
+        return {"lower": petscii.lower_set(self.petscii_set), "bg": self.bg, "fg": self.fg}
 
     @property
     def bitmap(self) -> bool:
@@ -198,7 +214,7 @@ class Result:
     @property
     def cells(self) -> np.ndarray:
         """(n, 25, 40) symbols as the packer stores them."""
-        return cells_of(self.bits, self.quarter)
+        return cells_of(self.bits, self.quarter, self.settings.crunch_mode == "petscii_mono")
 
     @property
     def duration(self) -> float:
@@ -271,7 +287,7 @@ def petscii_frames(clip: SourceClip, s: Settings, used: np.ndarray) -> np.ndarra
     from . import petscii, video
     from .imageproc import apply_colour
     key = (clip.path, tuple(int(i) for i in used), tuple(sorted(s.adj.to_dict().items())),
-           s.stability)
+           s.stability, s.petscii_set, s.petscii_scheme, s.fg, s.bg)
     if key in _petscii_cache:
         return _petscii_cache[key]
     out = np.zeros((len(used), 2, 25, 40), np.uint8)
@@ -281,7 +297,8 @@ def petscii_frames(clip: SourceClip, s: Settings, used: np.ndarray) -> np.ndarra
         x = apply_colour(img, s.adj)
         if s.adj.invert:
             x = 255.0 - x
-        ch, co = petscii.convert_frame(x, prev, s.stability)
+        ch, co = petscii.convert_frame(x, prev, s.stability, s.petscii_set,
+                                       s.petscii_scheme, s.fg, s.bg)
         prev = (ch, co)
         out[pos[i], 0] = ch
         out[pos[i], 1] = co
@@ -291,11 +308,16 @@ def petscii_frames(clip: SourceClip, s: Settings, used: np.ndarray) -> np.ndarra
     return out
 
 
-def cells_of(bits: np.ndarray, quarter: bool) -> np.ndarray:
+def cells_of(bits: np.ndarray, quarter: bool, mono: bool = False) -> np.ndarray:
     """The values the packer stores: the bits themselves, quarter-block symbols, or
-    for PETSCII (n, 2, 25, 40) the 2000 cells (characters, then colours)."""
+    for PETSCII (n, 2, 25, 40) the 2000 cells (characters, then colours); PETSCII
+    in one colour (mono): only the 1000 characters."""
     if bits.ndim == 4:
+        if mono:
+            return bits[:, 0].reshape(len(bits), -1)
         return bits.reshape(len(bits), -1)
+    if bits.ndim == 3 and bits.shape[0] == 2 and mono:      # one PETSCII frame
+        return bits[0].reshape(-1)
     return quarter_symbols(bits) if quarter else bits
 
 
@@ -307,9 +329,10 @@ def _rows(bits_frame: np.ndarray, quarter: bool = False) -> list[bytes]:
 def pack_frames(s: Settings, bits: np.ndarray):
     """(data, stats) with the packer of the settings."""
     if s.packer == "acx":
-        return cruncher.crunch(cells_of(bits, s.quarter), mode=s.crunch_mode)
+        return cruncher.crunch(cells_of(bits, s.quarter, _mono(s)), mode=s.crunch_mode)
     if s.packer == "turbo":
-        return turbo.crunch(cells_of(bits, s.quarter), mode=s.crunch_mode, bank=_bank(s))
+        return turbo.crunch(cells_of(bits, s.quarter, _mono(s)), mode=s.crunch_mode,
+                            bank=_bank(s))
     return packer.pack((_rows(f, s.quarter) for f in bits), quarter=s.quarter)
 
 
@@ -328,7 +351,13 @@ def _bank(s: Settings) -> int | None:
 
 
 def _frame_for(p, s: Settings, f: np.ndarray):
-    return cells_of(f, s.quarter) if s.packer in ("acx", "turbo") else _rows(f, s.quarter)
+    if s.packer in ("acx", "turbo"):
+        return cells_of(f, s.quarter, _mono(s))
+    return _rows(f, s.quarter)
+
+
+def _mono(s: Settings) -> bool:
+    return s.crunch_mode == "petscii_mono"
 
 
 _sound_cache: dict = {}

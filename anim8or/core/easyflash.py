@@ -103,7 +103,7 @@ def padded_data(data: bytes) -> bytes:
 
 def player_bank0(mode: str, sound: bool, fps: int, end_mode: int = 1,
                  period: int = audio.RATES["8k"], lay: Layout | None = None,
-                 nibble: bool = False) -> tuple[bytes, bytes]:
+                 nibble: bool = False, look: dict | None = None) -> tuple[bytes, bytes]:
     """(ROML, ROMH) of bank 0 with frame rate, end mode, timer and sound banks patched in."""
     bank0, meta = _bank0(mode, sound, nibble)
     if not meta["fps_min"] <= fps <= meta["fps_max"]:
@@ -116,6 +116,8 @@ def player_bank0(mode: str, sound: bool, fps: int, end_mode: int = 1,
             roml[p["offset"]] = meta["vsync_hz"] - fps
         elif p["kind"] == "endmode":
             roml[p["offset"]] = 1 if end_mode else 0
+    from .prg import apply_look
+    apply_look(roml, meta, look)
     if sound:
         t = meta["sound_patch"]
         roml[t["timer_lo"]] = (period - 1) & 0xFF
@@ -129,7 +131,8 @@ def player_bank0(mode: str, sound: bool, fps: int, end_mode: int = 1,
 
 def build_crt(video: bytes, mode: str, fps: int, sound: bytes | None = None,
               period: int = audio.RATES["8k"], end_mode: int = 1,
-              title: str = "ANIM8OR", nibble: bool = False) -> bytes:
+              title: str = "ANIM8OR", nibble: bool = False,
+              look: dict | None = None) -> bytes:
     """The complete .crt image. sound: packed 4-bit samples (None = no sound).
     nibble: the format of the video - 0 = ACX, 1 (True) = the nibble packer's data
     (format v3 for bw, v4 for quarter), 2 = TURBO."""
@@ -137,7 +140,7 @@ def build_crt(video: bytes, mode: str, fps: int, sound: bytes | None = None,
     data = lay.data
     if len(data) > DATA_LIMIT:
         raise EasyFlashError(f"data too large for the EasyFlash: {len(data)} > {DATA_LIMIT}")
-    roml, romh = player_bank0(mode, bool(sound), fps, end_mode, period, lay, nibble)
+    roml, romh = player_bank0(mode, bool(sound), fps, end_mode, period, lay, nibble, look)
     name = crt_name(title)
     head = (b"C64 CARTRIDGE   " + (0x40).to_bytes(4, "big") + b"\x01\x00"
             + (32).to_bytes(2, "big") + b"\x01\x00" + bytes(6) + name.ljust(32, b"\x00"))

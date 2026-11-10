@@ -261,12 +261,13 @@ def to_colour_symbols(rgb: np.ndarray, adj: Adjustments) -> np.ndarray:
     return dist.argmin(axis=1).astype(np.uint8).reshape(rgb.shape[:-1])
 
 
-def symbols_to_rgb(symbols: np.ndarray, colours: str) -> np.ndarray:
+def symbols_to_rgb(symbols: np.ndarray, colours: str, look: dict | None = None) -> np.ndarray:
     """Grey or colour symbols (25, 40) -> RGB picture (25, 40, 3) uint8 for the preview;
-    PETSCII (2, 25, 40) -> (200, 320, 3)."""
+    PETSCII (2, 25, 40) -> (200, 320, 3) (look: character set and background)."""
     if colours == "petscii":
         from .petscii import render
-        return render(symbols[0], symbols[1])
+        look = look or {}
+        return render(symbols[0], symbols[1], bool(look.get("lower")), look.get("bg", 0))
     if colours == "grey":
         idx = np.array(GREY_COLOURS, np.uint8)[symbols]
     else:

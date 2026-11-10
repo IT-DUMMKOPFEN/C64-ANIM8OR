@@ -110,7 +110,7 @@ def run(prg: bytes, irqs: int) -> RunResult:
 # ---------------------------------------------------------------------------
 
 # $d018 value -> screen address (text players: VIC bank 0, bitmap players: bank 3)
-D018_SCREENS = {0x14: 0x0400, 0x34: 0x0C00, 0x08: 0xC000, 0x18: 0xC400}
+D018_SCREENS = {0x14: 0x0400, 0x34: 0x0C00, 0x16: 0x0400, 0x36: 0x0C00, 0x08: 0xC000, 0x18: 0xC400}
 
 
 def sys_address(prg: bytes) -> int:
@@ -132,6 +132,8 @@ class AcxRun:
     restarted: bool = False
     reset: bool = False
     d011: int = 0
+    d018: int = 0
+    d021: int = 0
     dd00: int = 0
 
 
@@ -244,6 +246,8 @@ def run_acx(prg: bytes, irqs: int, key: str | None = None) -> AcxRun:
                 res.shown.append(last_visible)
                 res.colours.append(bytes(v & 15 for v in raw[0xD800:0xD800 + 1000]))
     res.d011 = raw[0xD011]
+    res.d018 = raw[0xD018]
+    res.d021 = raw[0xD021]
     res.dd00 = raw[0xDD00]
     return res
 

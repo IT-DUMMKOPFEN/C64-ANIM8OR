@@ -49,12 +49,22 @@ TURBO_MODEL = {
 
 
 def frame_cycles(info, prev_new: int, mode: str) -> float:
+    if mode == "turbo_petscii":
+        # decoder (measured, error < 1 %) + the colour RAM update in the
+        # interrupt: about 80 cycles per colour span and 14 per colour
+        _, spans, _, payload, chars, col_spans, _, nbytes = info
+        col = payload - chars
+        return 393 + 105.6 * spans + 26.1 * col + 20.4 * nbytes \
+            + 80 * col_spans + 28 * col
+    if mode == "turbo_petscii_mono":
+        _, spans, _, _, _, _, _, nbytes = info
+        return 173 + 73.5 * spans + 20.9 * nbytes
     if mode.startswith("turbo"):
         c = TURBO_MODEL["bw" if mode == "turbo_bw" else "nibble"]
         _, spans, _, payload, _, _, _, nbytes = info
         return c[0] + c[1] * spans + c[2] * payload + c[3] * nbytes
     ticks, n_prev, n_lit, n_match, n_move, c_lit, c_copy, bits = info
-    c = MODEL["petscii" if mode == "petscii" else
+    c = MODEL["petscii" if mode.startswith("petscii") else
               "byte" if mode in ("quarter", "colour") else "bit"]
     return (c[0] + c[1] * n_prev + c[2] * n_lit + c[3] * n_match + c[4] * n_move
             + c[5] * c_lit + c[6] * c_copy + c[7] * prev_new + c[8] * bits
