@@ -50,6 +50,20 @@ for _m in MODES:
 for _m in ("bw", "quarter"):
     VARIANTS[f"efn_{_m}"] = ("player_acx_template.asm", 1, 0, _m, 1)
     VARIANTS[f"efns_{_m}"] = ("player_acx_template.asm", 1, 1, _m, 1)
+# TURBO (fast byte format): program, EasyFlash, EasyFlash with sound
+for _m in ("bw", "quarter", "grey", "colour"):
+    VARIANTS[f"turbo_{_m}"] = ("player_acx_template.asm", 0, 0, _m, 2)
+    VARIANTS[f"eft_{_m}"] = ("player_acx_template.asm", 1, 0, _m, 2)
+    VARIANTS[f"efts_{_m}"] = ("player_acx_template.asm", 1, 1, _m, 2)
+
+
+def fmt_of(quality: str) -> int:
+    v = VARIANTS[quality]
+    return v[4] if len(v) > 4 else 0
+
+
+# the shortest data of each format: just the end of the film
+END_DATA = {0: bytes([0x80]), 1: bytes([0xFE, 0x00]), 2: bytes([0x00])}
 FILE_BASE = {"full": "player", "quarter": "player_quarter"}
 
 
@@ -124,8 +138,8 @@ def assemble_cart(fps: int, acme: str, quality: str, end_mode: int = 1,
     """ACME output (.crt bytes) for an EasyFlash player with one bank of END data."""
     with tempfile.TemporaryDirectory() as d:
         dp = Path(d)
-        nib = len(VARIANTS[quality]) > 4
-        data = (bytes([0xFE, 0x00]) if nib else bytes([0x80])) + bytes([0xFF]) * (0x4000 - (2 if nib else 1))
+        end = END_DATA[fmt_of(quality)]
+        data = end + bytes([0xFF]) * (0x4000 - len(end))
         (dp / "data.bin").write_bytes(data)
         (dp / "player.asm").write_text(fill_template(fps, "data.bin", "out.prg", quality=quality,
                                                      end_mode=end_mode), encoding="utf-8")
@@ -182,7 +196,7 @@ def build(acme: str, quality: str = "full") -> tuple[bytes, dict]:
         return build_cart(acme, quality)
     acx = mode is not None
     # data = just LOOP (nibble formats) / just END (ACX: the gamma number 1 = one 1 bit)
-    loop_only = bytes([0x80]) if acx else bytes([0xFE, 0x00])
+    loop_only = END_DATA[fmt_of(quality)] if acx else END_DATA[1]
     builds = {fps: assemble(fps, loop_only, acme, quality=quality) for fps in FPS_RANGE}
     data_start = _last_symbols.get("anim_start", DATA_START)
     for fps, prg in builds.items():

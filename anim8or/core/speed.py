@@ -40,7 +40,19 @@ MODEL = {
 }
 
 
+# TURBO (mode "turbo_bw" ...): cycles = c0 + c_span * spans + c_cells * data bytes
+# of black/white cells + c_byte * all bytes of the frame (measured, error < 2 %)
+TURBO_MODEL = {
+    "bw": (30.0, 9.5, 101.0, 53.5),
+    "nibble": (65.0, 24.0, 0.0, 45.0),          # quarter, grey, colour
+}
+
+
 def frame_cycles(info, prev_new: int, mode: str) -> float:
+    if mode.startswith("turbo"):
+        c = TURBO_MODEL["bw" if mode == "turbo_bw" else "nibble"]
+        _, spans, _, payload, _, _, _, nbytes = info
+        return c[0] + c[1] * spans + c[2] * payload + c[3] * nbytes
     ticks, n_prev, n_lit, n_match, n_move, c_lit, c_copy, bits = info
     c = MODEL["petscii" if mode == "petscii" else
               "byte" if mode in ("quarter", "colour") else "bit"]
@@ -68,7 +80,8 @@ class SpeedReport:
                 f"late (up to {self.max_late:.1f} s). Lower the frame rate"
                 + (" or the sound rate" if self._sound else "")
                 + (", or raise the PETSCII stability." if self._mode == "petscii"
-                   else ", or use full blocks / black and white."))
+                   else ", or use the flicker filter." if self._mode.startswith("turbo")
+                   else ", or use the TURBO packer."))
 
     _sound: bool = False
     _mode: str = ""
@@ -85,6 +98,7 @@ def check(frame_info: list, mode: str, fps: int, period: int | None = None) -> S
     prev_new = 1000
     shown_prev = 0.0                               # raster frame when f-1 went on screen
     done_prev = 0.0                                # when f-1 was decrunched
+    turbo = mode.startswith("turbo")
     late = 0
     max_late = 0.0
     end_late = 0.0
@@ -107,7 +121,7 @@ def check(frame_info: list, mode: str, fps: int, period: int | None = None) -> S
         end_late = lateness
         shown_prev, done_prev = shown, done
         t_tick += info[0]
-        prev_new = info[5] + info[6]
+        prev_new = 0 if turbo else info[5] + info[6]
     total = max(1.0, t_tick * per_tick)
     r = SpeedReport(len(frame_info), late, max_late, end_late, min(1.0, busy / (total * avail)))
     r._sound = bool(period)

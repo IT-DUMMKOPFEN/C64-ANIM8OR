@@ -235,6 +235,29 @@ class UiTest(unittest.TestCase):
         self.assertLessEqual(w.result.size, size)
         w.close()
 
+    @unittest.skipUnless(have_module("av"), "PyAV not installed")
+    def test_turbo_packer(self):
+        from anim8or.core import turbo
+        w = self.make_window()
+        w.open_file(str(DATA / "clip_16x9.mp4"))
+        w.set_packer("turbo")
+        w.set_colours("colour")
+        w.fps_spin.setValue(25)
+        r = w.result
+        self.assertEqual((r.settings.packer, r.settings.crunch_mode), ("turbo", "colour"))
+        self.assertIn("keeps up", w.fps_warning.text())
+        self.assertFalse(w.colours_combo.model().item(
+            3).isEnabled())                                  # PETSCII needs ACX
+        self.assertEqual(len(turbo.decode(r.data, "colour")[0][0]), 1000)
+        with tempfile.TemporaryDirectory() as d:
+            files = w.export_to(Path(d), "turbo")
+            self.assertTrue(files.prg.exists())
+            w.set_target("easyflash")
+            files = w.export_to(Path(d), "turbo_ef")
+            self.assertEqual(files.crt.read_bytes()[:16], b"C64 CARTRIDGE   ")
+        self.shot(w, "15_turbo")
+        w.close()
+
     def test_memory_warning_and_fit(self):
         from anim8or.core import packer
         w = self.make_window()

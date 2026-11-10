@@ -36,6 +36,9 @@ app and choose *Open*, or allow it in *System Settings › Privacy & Security*.
 - **Nibble packer on the cartridge** too (black/white, full or quarter blocks)
 - **16-colour PETSCII**: all 256 characters of the C64 × 16 colours per cell,
   with an adjustable stability
+- **TURBO packer**: a fast byte format for high frame rates – the C64 only
+  copies the cells that change. 25 fps with 8 kHz sound plays on time on the
+  EasyFlash (ACX fell seconds behind); the data is 2–3× the ACX size
 - **Flicker filter** for every packer and colour mode: a cell only changes if
   the new value lasts 2–4 frames (typically 10–45 % less data)
 - Late frames are now shown at once and the film catches up (real time)

@@ -48,6 +48,11 @@ def run(argv: list[str]) -> int:
 
     app = QApplication.instance() or QApplication(argv[:1])
     win = MainWindow(synchronous=True)
+    win.set_target("prg")                       # the defaults, whatever was saved
+    win.set_sound("off")
+    win.set_packer("nibble")
+    win.set_colours("bw")
+    win.steady_combo.setCurrentIndex(0)
     win.set_quality("full")
     win.show()
     with tempfile.TemporaryDirectory() as d:
@@ -84,6 +89,17 @@ def run(argv: list[str]) -> int:
             frames = cruncher.expand(cruncher.decode(data, mode))
             assert frames == [f.tobytes() for f in win.result.cells], f"ACX check failed ({mode})"
             log(f"GIF -> PRG (ACX cruncher, {mode}) ok: {win.result.frames} frames, {len(data)} bytes")
+        from .core import turbo
+        win.set_packer("turbo")
+        win.set_colours("colour")
+        files = win.export_to(Path(d) / "out", "selftest_turbo")
+        assert files is not None, "TURBO export failed"
+        start = prgmod.data_start(prgmod.player_key(crunch_mode="colour", turbo=True))
+        data = files.prg.read_bytes()[2 + start - 0x0801:]
+        frames = turbo.expand(turbo.decode(data, "colour"))
+        assert frames == [f.tobytes() for f in win.result.cells], "TURBO check failed"
+        log(f"GIF -> PRG (TURBO, colour) ok: {win.result.frames} frames, {len(data)} bytes")
+        win.set_packer("acx")
         from .core import easyflash as efmod
         win.set_target("easyflash")
         files = win.export_to(Path(d) / "out", "selftest_ef")

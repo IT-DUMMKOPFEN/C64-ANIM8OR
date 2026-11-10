@@ -30,10 +30,14 @@ class EasyFlashError(Exception):
     pass
 
 
+FORMAT_LETTER = {0: "", 1: "n", 2: "t"}
+
+
 @lru_cache(maxsize=16)
-def _bank0(mode: str, sound: bool, nibble: bool = False) -> tuple[bytes, dict]:
-    """mode: bw, quarter, grey, colour. nibble: data of the nibble packer (bw / quarter)."""
-    name = f"player_ef{'n' if nibble else ''}{'s' if sound else ''}_{mode}"
+def _bank0(mode: str, sound: bool, nibble: int = 0) -> tuple[bytes, dict]:
+    """mode: bw, quarter, grey, colour, petscii. nibble: the data format -
+    0 = ACX, 1 (True) = the nibble packer (bw / quarter), 2 = TURBO."""
+    name = f"player_ef{FORMAT_LETTER[int(nibble)]}{'s' if sound else ''}_{mode}"
     data = (RESOURCES / f"{name}.bin").read_bytes()
     meta = json.loads((RESOURCES / f"{name}.json").read_text(encoding="utf-8"))
     if len(data) != 2 * CHIP_SIZE:
@@ -127,7 +131,8 @@ def build_crt(video: bytes, mode: str, fps: int, sound: bytes | None = None,
               period: int = audio.RATES["8k"], end_mode: int = 1,
               title: str = "ANIM8OR", nibble: bool = False) -> bytes:
     """The complete .crt image. sound: packed 4-bit samples (None = no sound).
-    nibble: the video is the nibble packer's data (format v3 for bw, v4 for quarter)."""
+    nibble: the format of the video - 0 = ACX, 1 (True) = the nibble packer's data
+    (format v3 for bw, v4 for quarter), 2 = TURBO."""
     lay = layout(video, sound)
     data = lay.data
     if len(data) > DATA_LIMIT:

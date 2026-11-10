@@ -6,7 +6,7 @@ from dataclasses import dataclass, field, replace
 
 import numpy as np
 
-from . import audio, cruncher, easyflash, packer
+from . import audio, cruncher, easyflash, packer, turbo
 from .imageproc import (Adjustments, auto_levels, otsu_threshold, quarter_symbols, to_bits,
                         to_colour_symbols, to_grey, to_grey_symbols)
 from .video import SourceClip
@@ -25,20 +25,25 @@ FPS_WARN = {"full": 12, "quarter": 10}
 # The same for the ACX cruncher (its decruncher has more to do per cell in the
 # 4-bit modes; measured with fast-moving videos on the emulated C64).
 FPS_WARN_ACX = {"full": 16, "quarter": 13, "grey": 13, "colour": 13, "petscii": 10}
+# TURBO copies only the cells that change: fast enough for every frame rate.
+FPS_WARN_TURBO = {"full": 26, "quarter": 26, "grey": 26, "colour": 26}
 
 
 def fps_warn(packer_name: str, mode_key: str, sound: str = "off") -> int:
     """From this frame rate on the app warns. mode_key: full, quarter, grey, colour."""
     if sound in FPS_WARN_SOUND:
         return FPS_WARN_SOUND[sound]["full" if mode_key == "full" else "other"]
+    if packer_name == "turbo":
+        return FPS_WARN_TURBO.get(mode_key, 26)
     if packer_name == "acx":
         return FPS_WARN_ACX[mode_key]
     return FPS_WARN[mode_key]
 
 
 # Packer: "nibble" = the ANIM8OR nibble packer (formats v3 / v4),
-#         "acx"    = the ANIM8OR cruncher (much smaller, needed for grey and colour).
-PACKERS = ("nibble", "acx")
+#         "acx"    = the ANIM8OR cruncher (much smaller, needed for grey and colour),
+#         "turbo"  = the fast byte format for high frame rates (bigger data).
+PACKERS = ("nibble", "acx", "turbo")
 DEFAULT_PACKER = "nibble"
 # Colours: "bw" = black and white, "grey" = black, 3 greys, white,
 #          "colour" = the 16 C64 colours. Grey and colour need the cruncher and
@@ -116,8 +121,10 @@ class Settings:
                 or self.quality not in QUALITIES or self.target not in TARGETS \
                 or self.sound not in SOUNDS:
             raise ValueError("bad settings")
-        if self.colours != "bw" and (self.packer != "acx" or self.quality != "full"):
+        if self.colours != "bw" and (self.packer == "nibble" or self.quality != "full"):
             raise ValueError("grey and colour need the cruncher and full blocks")
+        if self.packer == "turbo" and self.colours == "petscii":
+            raise ValueError("PETSCII needs the ACX cruncher")
         if self.sound != "off" and self.target != "easyflash":
             raise ValueError("sound only on the EasyFlash cartridge")
         if self.steady not in STEADY:
@@ -204,7 +211,7 @@ def data_limit(s: Settings) -> int:
         return easyflash.DATA_LIMIT
     if s.packer == "nibble":
         return packer.DATA_LIMIT
-    return prg.data_limit(prg.player_key(crunch_mode=s.crunch_mode))
+    return prg.data_limit(prg.player_key(crunch_mode=s.crunch_mode, turbo=s.packer == "turbo"))
 
 
 def effective_range(clip: SourceClip, s: Settings) -> tuple[float, float]:
@@ -300,6 +307,8 @@ def pack_frames(s: Settings, bits: np.ndarray):
     """(data, stats) with the packer of the settings."""
     if s.packer == "acx":
         return cruncher.crunch(cells_of(bits, s.quarter), mode=s.crunch_mode)
+    if s.packer == "turbo":
+        return turbo.crunch(cells_of(bits, s.quarter), mode=s.crunch_mode, bank=_bank(s))
     return packer.pack((_rows(f, s.quarter) for f in bits), quarter=s.quarter)
 
 
@@ -307,11 +316,18 @@ def new_packer(s: Settings):
     """A packer object with add_frame() / size_if_finished() for the settings."""
     if s.packer == "acx":
         return cruncher.Cruncher(mode=s.crunch_mode)
+    if s.packer == "turbo":
+        return turbo.Turbo(mode=s.crunch_mode, bank=_bank(s))
     return packer.Packer(quarter=s.quarter)
 
 
+def _bank(s: Settings) -> int | None:
+    """TURBO on the EasyFlash: the cells of a span never cross a bank."""
+    return easyflash.BANK_SIZE if s.target == "easyflash" else None
+
+
 def _frame_for(p, s: Settings, f: np.ndarray):
-    return cells_of(f, s.quarter) if s.packer == "acx" else _rows(f, s.quarter)
+    return cells_of(f, s.quarter) if s.packer in ("acx", "turbo") else _rows(f, s.quarter)
 
 
 _sound_cache: dict = {}

@@ -8,7 +8,7 @@ from datetime import date
 from pathlib import Path
 
 from .. import APP_NAME, AUTHOR, VERSION
-from . import cruncher, decoder, easyflash, packer, prg
+from . import cruncher, decoder, easyflash, packer, prg, turbo
 from .imageproc import quarter_symbols
 from .prg import RESOURCES, build_prg
 
@@ -69,10 +69,10 @@ def player_source(fps: int, base: str, title: str, quarter: bool = False,
 
 
 def data_source(data: bytes, fps: int, frames: int, title: str, quarter: bool = False,
-                crunch_mode: str | None = None) -> str:
+                crunch_mode: str | None = None, turbo_fmt: bool = False) -> str:
     if crunch_mode is not None:
-        key = prg.player_key(crunch_mode=crunch_mode)
-        fmt = "ACX cruncher (C64-ANIM8OR)"
+        key = prg.player_key(crunch_mode=crunch_mode, turbo=turbo_fmt)
+        fmt = "TURBO (C64-ANIM8OR)" if turbo_fmt else "ACX cruncher (C64-ANIM8OR)"
         quality = MODE_TEXT[crunch_mode]
         limit = prg.data_limit(key)
         where = f"${prg.data_start(key):04x}"
@@ -95,18 +95,21 @@ def data_source(data: bytes, fps: int, frames: int, title: str, quarter: bool = 
     return "\n".join(head) + packer.data_to_asm(data)
 
 
-def verify(data: bytes, bits, quarter: bool = False, crunch_mode: str | None = None) -> None:
+def verify(data: bytes, bits, quarter: bool = False, crunch_mode: str | None = None,
+           turbo_fmt: bool = False) -> None:
     """The packed data must decode to exactly the frames that were packed.
 
     bits: (n, 25, 40) points for full blocks, (n, 50, 80) for quarter blocks,
     (n, 25, 40) symbols for grey / colour.
     """
     try:
-        if crunch_mode is not None:
+        if turbo_fmt:
+            decoded = turbo.expand(turbo.decode(data, crunch_mode))
+        elif crunch_mode is not None:
             decoded = cruncher.expand(cruncher.decode(data, crunch_mode))
         else:
             decoded = decoder.expand(decoder.decode(data, quarter=quarter))
-    except (decoder.DecodeError, cruncher.DecodeError) as e:
+    except (decoder.DecodeError, cruncher.DecodeError, turbo.DecodeError) as e:
         raise ExportError(f"internal check failed: {e}") from e
     cells = quarter_symbols(bits) if quarter else bits
     expected = [f.tobytes() for f in cells]
@@ -116,7 +119,7 @@ def verify(data: bytes, bits, quarter: bool = False, crunch_mode: str | None = N
 
 def export(data: bytes, bits, fps: int, folder: str | Path, base: str,
            title: str = "", quarter: bool = False, crunch_mode: str | None = None,
-           end_mode: int = 0) -> ExportFiles:
+           end_mode: int = 0, turbo_fmt: bool = False) -> ExportFiles:
     """Write the three files.
 
     quarter=True: quarter-block data (format v4) and its player.
@@ -126,22 +129,24 @@ def export(data: bytes, bits, fps: int, folder: str | Path, base: str,
     if len(bits) == 0:
         raise ExportError("There are no frames to export.")
     limit = packer.DATA_LIMIT if crunch_mode is None else \
-        prg.data_limit(prg.player_key(crunch_mode=crunch_mode))
+        prg.data_limit(prg.player_key(crunch_mode=crunch_mode, turbo=turbo_fmt))
     if len(data) > limit:
         raise ExportError(
             f"The animation needs {len(data):,} bytes, but only {limit:,} "
             "bytes of C64 memory are available. Use 'Fit to memory'.")
-    verify(data, bits, quarter, crunch_mode)
+    verify(data, bits, quarter, crunch_mode, turbo_fmt)
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
     base = safe_base_name(base)
     files = files_for(folder, base)
     title = re.sub(r"[^ -~]+", "?", title or base)[:60]       # plain ASCII for ACME
-    files.data_asm.write_text(data_source(data, fps, len(bits), title, quarter, crunch_mode),
+    files.data_asm.write_text(data_source(data, fps, len(bits), title, quarter, crunch_mode,
+                                          turbo_fmt),
                               encoding="utf-8", newline="\n")
-    files.player_asm.write_text(player_source(fps, base, title, quarter, crunch_mode, end_mode),
+    files.player_asm.write_text(player_source(fps, base, title, quarter, crunch_mode, end_mode,
+                                              fmt=2 if turbo_fmt else 0),
                                 encoding="utf-8", newline="\n")
-    files.prg.write_bytes(build_prg(data, fps, quarter, crunch_mode, end_mode))
+    files.prg.write_bytes(build_prg(data, fps, quarter, crunch_mode, end_mode, turbo=turbo_fmt))
     return files
 
 
@@ -217,11 +222,13 @@ def verify_cart(data: bytes, bits, crunch_mode: str, quarter: bool, nibble: bool
     cells = quarter_symbols(bits) if quarter else bits
     expected = [f.tobytes() for f in cells]
     try:
-        if nibble:
+        if nibble == 2:
+            decoded = turbo.expand(turbo.decode(data, crunch_mode, bank=easyflash.BANK_SIZE))
+        elif nibble:
             decoded = decoder.expand(decoder.decode(data, quarter=quarter))
         else:
             decoded = cruncher.expand(cruncher.decode(data, crunch_mode))
-    except (cruncher.DecodeError, decoder.DecodeError) as e:
+    except (cruncher.DecodeError, decoder.DecodeError, turbo.DecodeError) as e:
         raise ExportError(f"internal check failed: {e}") from e
     if decoded != expected:
         raise ExportError("internal check failed: the data does not decode to the frames")
@@ -257,7 +264,7 @@ def export_easyflash(data: bytes, bits, fps: int, folder: str | Path, base: str,
         player_source(fps, base, title, quarter, crunch_mode, end_mode, target=1,
                       sound=bool(snd), timer=timer, abank=lay.sound_bank or 2,
                       aend_bank=lay.end_bank or 3, aend_hi=lay.end_hi or 0x80,
-                      fmt=1 if nibble else 0),
+                      fmt=int(nibble)),
         encoding="utf-8", newline="\n")
     files.cart_asm.write_text(cart_source(base, title, banks, name), encoding="utf-8",
                               newline="\n")

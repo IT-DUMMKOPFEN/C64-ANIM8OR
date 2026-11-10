@@ -568,13 +568,15 @@ packer and colour mode. Measured with a 20&nbsp;s film at 10&nbsp;fps
 (2&nbsp;/&nbsp;3&nbsp;frames): black/white &minus;11&nbsp;/&nbsp;&minus;17&nbsp;%, grey
 &minus;18&nbsp;/&nbsp;&minus;30&nbsp;%, 16 colours &minus;23&nbsp;/&nbsp;&minus;36&nbsp;%, PETSCII
 &minus;31&nbsp;/&nbsp;&minus;47&nbsp;%. Thin, fast movements can lose detail.</p>
-<h3>Why not a third, even stronger packer?</h3>
+<h3>Smaller still, or faster?</h3>
 <p>We measured it: <code>xz</code> at its strongest setting cannot make the
 ACX data any smaller, and on the raw frame changes it comes out about the same
 or bigger than ACX for black/white. So there is very little left that a lossless
 packer could still find &ndash; and stronger methods (arithmetic coding, context
 models) cost far more 6502 time than a video frame allows. The large gains are in
-<i>what</i> is stored: the flicker filter and the PETSCII stability.</p>
+<i>what</i> is stored: the flicker filter and the PETSCII stability. For high frame
+rates the opposite is needed &ndash; a format the C64 can play faster: see
+<a href="#turbo">TURBO</a>.</p>
 
 <!-- ================================================================== -->
 <h2><a name="again"></a>18. Loop forever or ask PLAY AGAIN?</h2>
@@ -644,6 +646,41 @@ frame (decrunch time, bad lines, the raster interrupt and the sound NMI, about
 (&ldquo;&#10004; C64 speed: keeps up&rdquo;) or which frames would come late. Then
 lower the frame rate or the sound rate, use the flicker filter or (PETSCII) a
 higher stability.</p>
+
+<!-- ================================================================== -->
+<h2><a name="turbo"></a>21. TURBO &ndash; the fast format for high frame rates</h2>
+<p>ACX makes the data as small as possible, but the C64 needs time to decrunch
+it: every bit is read one by one, numbers are decoded, and the screen that is
+drawn into must first be brought up to date. At 20&ndash;25&nbsp;fps &ndash; and with
+sound, which takes about half of the C64&rsquo;s time at 8&nbsp;kHz &ndash; that is too
+much: the frames come late, and the film runs slower than the sound.</p>
+<p><b>TURBO</b> (under <b>Packer</b>) is made for speed. Everything is whole bytes, and
+the C64 only copies the cells that are different on the screen it draws into.
+That screen still shows the frame before the last one, so the data of every
+frame holds exactly the cells where it differs from the frame before the last
+one &ndash; no bookkeeping on the C64. A cell costs about 19 cycles (black/white,
+8 cells per byte) or 22 (2 cells per byte); a typical frame of a video takes
+2,000&ndash;6,000 cycles of the about 19,000 of a PAL frame.</p>
+<table>
+<tr><th>Byte(s)</th><th>Meaning</th></tr>
+<tr><td>H</td><td>frame header: the frame stays H ticks (1&ndash;255); 0 = END of the film</td></tr>
+<tr><td>S&nbsp;N&nbsp;cells</td><td>skip S cells (0&ndash;252), then N cells: black/white 8 per byte (bit 7 first), the other modes 2 per byte (high nibble first)</td></tr>
+<tr><td>253</td><td>EasyFlash: continue at $8000 of the next bank (the cells of a span never cross a bank)</td></tr>
+<tr><td>254</td><td>skip 128 cells</td></tr>
+<tr><td>255</td><td>end of the frame</td></tr>
+</table>
+<p>Spans that lie close together are joined: copying a few unchanged cells again
+is cheaper than a new span. The first two frames are complete.</p>
+<p>Measured with a music video (EasyFlash, 25&nbsp;fps, 8&nbsp;kHz sound): with ACX
+the picture fell up to 4&nbsp;s behind in colour, with TURBO every frame came on
+time (black/white about 20&nbsp;%, colour about 36&nbsp;% of the C64&rsquo;s time). The
+price is size: the data is about 2&ndash;3 times as large as with ACX &ndash; on the
+cartridge that is still many minutes (colour, 25&nbsp;fps: roughly 1&ndash;1.5&nbsp;KB per
+second of picture). TURBO works for black/white (full and quarter blocks), grey
+and 16 colours, in a .prg and on the EasyFlash; PETSCII needs ACX.</p>
+<p><b>Which packer?</b> A .prg with a long film: ACX. High frame rates, sound, the
+cartridge: TURBO. The <b>speed check</b> under the frame rate tells you for every
+setting whether the C64 keeps up.</p>
 
 <p class="muted">{{APP}} {{VERSION}} &middot; {{STATUS}} tool &middot; idea and packer by {{AUTHOR}} &middot; MIT License</p>
 </body></html>

@@ -65,6 +65,20 @@
 ;         after PREV: 0 LIT    10 MATCH  11 MOVE   (never PREV twice)
 ;         after LIT:  0 PREV   10 MATCH  11 MOVE   (never LIT twice)
 ;
+;   THE TURBO DATA FORMAT (FORMAT = 2, for high frame rates)
+;   ---------------------------------------------------------
+;   Whole bytes only. Frame k is drawn into the hidden screen, which still
+;   holds frame k-2 - so the data holds the cells where frame k differs
+;   from frame k-2. Per frame:
+;       H             1..255: the frame stays H ticks;  0 = END of the film
+;       spans, each starting with a byte S:
+;         0..252      skip S cells, then N (cells) and the cells: black/white
+;                     8 cells per byte (bit 7 first, 1 = block), the other
+;                     modes 2 cells per byte (high nibble first)
+;         253         EasyFlash: go on at $8000 of the next bank
+;         254         skip 128 cells
+;         255         end of the frame
+;
 ; =============================================================================
 
 
@@ -81,7 +95,8 @@ MODE       = @MODE@          ; 0 = black/white, 1 = quarter blocks, 2 = grey, 3 
 ZP         = $02        ; first of 16 zero-page bytes used by the player
 TARGET     = @TARGET@          ; 0 = program (.prg), 1 = EasyFlash cartridge (.crt)
 AUDIO      = @AUDIO@          ; 1 = with sound (EasyFlash only): 4-bit samples via $d418
-FORMAT     = @FORMAT@          ; 0 = ACX cruncher data, 1 = ANIM8OR nibble packer data
+FORMAT     = @FORMAT@          ; 0 = ACX cruncher data, 1 = ANIM8OR nibble packer data,
+                        ; 2 = TURBO data (fast, for high frame rates)
                         ; (formats v3 / v4; EasyFlash only - the .prg players for
                         ; the nibble packer are player_template.asm and
                         ; player_quarter_template.asm)
@@ -98,6 +113,9 @@ FORMAT     = @FORMAT@          ; 0 = ACX cruncher data, 1 = ANIM8OR nibble packe
 }
 !if FORMAT = 1 and (TARGET = 0 or MODE > 1) {
     !error "the nibble format is used here only on the EasyFlash, black/white or quarter blocks"
+}
+!if FORMAT = 2 and MODE > 3 {
+    !error "TURBO: black/white, quarter blocks, grey or colour"
 }
 
 !cpu 6510
@@ -348,6 +366,25 @@ start:                                  ; = $080d (PETSCII: $1400)
         sta cbase
         lda #VSYNC_HZ - FPS             ; the first frame is shown at once
         sta acc
+!if FORMAT = 2 and MODE != MODE_BW {
+; ---- 3.4  TURBO: tables data byte -> the screen bytes of its two cells ----------
+        ldx #0
+-       txa
+        lsr
+        lsr
+        lsr
+        lsr
+        tay
+        lda symtab,y
+        sta hitab,x
+        txa
+        and #15
+        tay
+        lda symtab,y
+        sta lotab,x
+        inx
+        bne -
+}
         jsr rewind                      ; read pointer = first data byte
 
 ; ---- 3.5  Raster interrupt ------------------------------------------------------
@@ -751,7 +788,8 @@ frame:
         jmp .token
 
 
-} else {
+}
+!if FORMAT = 1 {
 !zone frame
 ; ---- the nibble packer's frames (format v3 / v4) --------------------------------
 ; The rows are decoded exactly like in the ANIM8OR nibble players. HOLD and
@@ -925,6 +963,158 @@ lookahead:
 
 }
 
+!if FORMAT = 2 {
+; ---- TURBO: one frame ----------------------------------------------------------
+; cp = read pointer. Every span is copied with Y = cell, X = data byte; the
+; data address is put into the LDA instruction (self-modifying code), so a
+; cell costs about 19 cycles (black/white) or 22 (2 cells per byte).
+S_BANK = 253
+S_SKIP = 254
+S_END  = 255
+
+!macro next1 {                          ; cp += 1 (changes A only on a new page)
+        inc cp
+        bne .n
+        jsr nextpage
+.n:
+}
+
+!zone frame
+frame:
+        ldy #0
+        lda (cp),y                      ; H
+        sta tmp
+        +next1
+        lda tmp
+        bne +
+        sec                             ; H = 0: END
+        rts
++       sec
+        sbc #1
+        sta nextextra                   ; extra ticks = H - 1
+.span:  ldy #0
+        lda (cp),y                      ; S
+        sta tmp
+        +next1
+        lda tmp
+        cmp #S_BANK
+        bcc +
+        jmp .special
++       clc                             ; skip S cells
+        adc dst
+        sta dst
+        bcc +
+        inc dst+1
++       ldy #0
+        lda (cp),y                      ; N
+        sta len
+        +next1
+        lda cp                          ; the cells start here
+        sta .rd+1
+        lda cp+1
+        sta .rd+2
+        lda len
+!if MODE = MODE_BW {
+        lsr
+        lsr
+}
+        lsr
+        sta cnt                         ; data bytes of the span
+        ldx #0
+        ldy #0
+!if MODE = MODE_BW {
+.byte:
+.rd:    lda $ffff,x
+        sta bitbuf
+!for i, 1, 8 {
+        asl bitbuf                      ; next cell into the carry
+        lda #$40                        ; $40 >> 1 = $20 (space), with the
+        ror                             ; carry in bit 7: $a0 (block)
+        sta (dst),y
+        iny
+}
+        inx
+        cpx cnt
+        beq .copied
+        jmp .byte
+} else {
+.byte:
+.rd:    lda $ffff,x
+        sta .hi+1
+        sta .lo+1
+.hi:    lda hitab                       ; high nibble: first cell
+        sta (dst),y
+        iny
+.lo:    lda lotab                       ; low nibble: second cell
+        sta (dst),y
+        iny
+        inx
+        cpx cnt
+        bne .byte
+}
+.copied:
+        clc                             ; dst += N
+        lda dst
+        adc len
+        sta dst
+        bcc +
+        inc dst+1
++       clc                             ; cp += the data bytes
+        lda cp
+        adc cnt
+        sta cp
+        bcc +
+        jsr nextpage
++       jmp .span
+
+.special:
+        bne .skip_or_end
+!if TARGET = TARGET_EF {
+        lda cp                          ; 253: the next bank (unless the last
+        bne +                           ; byte of a bank was just read)
+        lda cp+1
+        cmp #$80
+        bne +
+        jmp .span
++       lda #0
+        sta cp
+        lda #$80
+        sta cp+1
+        inc bank
+        lda bank
+        sta EF_BANK
+}
+        jmp .span
+.skip_or_end:
+        cmp #S_SKIP
+        bne .done
+        lda dst                         ; 254: skip 128 cells
+        clc
+        adc #128
+        sta dst
+        bcc +
+        inc dst+1
++       jmp .span
+.done:  clc                             ; 255: the frame is complete
+        rts
+
+; ---- the next page of data (EasyFlash: at $c000 the next bank) -------------
+nextpage:
+        inc cp+1
+!if TARGET = TARGET_EF {
+        lda cp+1
+        cmp #$c0
+        bne +
+        lda #$80
+        sta cp+1
+        inc bank
+        lda bank
+        sta EF_BANK
++
+}
+        rts
+}
+
 ; =============================================================================
 ; STEP 6 - BIT READER, NUMBERS, COPY
 ; =============================================================================
@@ -983,6 +1173,12 @@ rewind: lda #<DATA_ADDR
         lda #0
         sta phase                       ; nibbles: start with a high nibble
         sta eod
+}
+!if FORMAT = 2 {
+        lda #<DATA_ADDR                 ; TURBO reads with the pointer cp
+        sta cp
+        lda #>DATA_ADDR
+        sta cp+1
 }
         rts
 
@@ -1045,7 +1241,8 @@ copy:   ldy #0
 .done:  rts
 
 
-} else {
+}
+!if FORMAT = 1 {
 ; ---- 6.4  nibbles (nibble format) ----------------------------------------------
 !zone getnib
 getnib: lda phase                       ; the next nibble in A (X, Y kept)
@@ -1624,6 +1821,11 @@ ss_hi:     !fill 2 * SPANS, 0
 se_lo:     !fill 2 * SPANS, 0
 se_hi:     !fill 2 * SPANS, 0
 debt:      !byte 0      ; ticks that were due while the next frame was not ready
+!if FORMAT = 2 and MODE != MODE_BW {
+        !align 255, 0
+hitab:  !fill 256, 0   ; TURBO: data byte -> screen byte of the first cell
+lotab:  !fill 256, 0   ;                          ... of the second cell (built in 3.4)
+}
 
 !if AUDIO {
 ; =============================================================================

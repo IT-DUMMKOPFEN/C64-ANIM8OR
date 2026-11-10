@@ -30,15 +30,23 @@ LOAD_ADDRESS = 0x0801
 PLAYER_FILES = {"full": "player", "quarter": "player_quarter",
                 "acx_bw": "player_acx_bw", "acx_quarter": "player_acx_quarter",
                 "acx_grey": "player_acx_grey", "acx_colour": "player_acx_colour",
-                "acx_petscii": "player_acx_petscii"}
+                "acx_petscii": "player_acx_petscii",
+                "turbo_bw": "player_turbo_bw", "turbo_quarter": "player_turbo_quarter",
+                "turbo_grey": "player_turbo_grey", "turbo_colour": "player_turbo_colour"}
 # where the data must end for each player
 DATA_ENDS = {"full": DATA_START + DATA_LIMIT, "quarter": DATA_START + DATA_LIMIT,
              "acx_bw": 0xD000, "acx_quarter": 0xD000, "acx_grey": 0xC000, "acx_colour": 0xC000,
-             "acx_petscii": 0xD000}
+             "acx_petscii": 0xD000,
+             "turbo_bw": 0xD000, "turbo_quarter": 0xD000, "turbo_grey": 0xC000,
+             "turbo_colour": 0xC000}
 
 
-def player_key(quarter: bool = False, crunch_mode: str | None = None) -> str:
-    """The player for the nibble formats (crunch_mode None) or an ACX mode."""
+def player_key(quarter: bool = False, crunch_mode: str | None = None,
+               turbo: bool = False) -> str:
+    """The player for the nibble formats (crunch_mode None), an ACX mode or
+    (turbo) the TURBO format of that mode."""
+    if turbo:
+        return f"turbo_{crunch_mode}"
     if crunch_mode is not None:
         return f"acx_{crunch_mode}"
     return "quarter" if quarter else "full"
@@ -73,13 +81,13 @@ def player_code_size(quarter: bool = False, crunch_mode: str | None = None) -> i
 
 
 def build_prg(data: bytes, fps: int, quarter: bool = False, crunch_mode: str | None = None,
-              end_mode: int = 0) -> bytes:
+              end_mode: int = 0, turbo: bool = False) -> bytes:
     """The .prg for nibble data (format v3, quarter=True: v4) or, with crunch_mode
     (bw, quarter, grey, colour), for ACX cruncher data.
 
     end_mode (ACX players only): 0 = endless loop, 1 = ask PLAY AGAIN? (Y/N).
     """
-    key = player_key(quarter, crunch_mode)
+    key = player_key(quarter, crunch_mode, turbo)
     limit = data_limit(key)
     if len(data) > limit:
         raise ValueError(f"animation data too large: {len(data)} > {limit} bytes")
