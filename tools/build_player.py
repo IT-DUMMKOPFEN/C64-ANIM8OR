@@ -55,6 +55,11 @@ for _m in ("bw", "quarter", "grey", "colour", "petscii", "petscii_mono"):
     VARIANTS[f"turbo_{_m}"] = ("player_acx_template.asm", 0, 0, _m, 2)
     VARIANTS[f"eft_{_m}"] = ("player_acx_template.asm", 1, 0, _m, 2)
     VARIANTS[f"efts_{_m}"] = ("player_acx_template.asm", 1, 1, _m, 2)
+# The disk version (D64): ACX, TURBO, DELTA - black/white and quarter blocks
+for _m in ("bw", "quarter"):
+    VARIANTS[f"disk_acx_{_m}"] = ("player_acx_template.asm", 2, 0, _m, 0)
+    VARIANTS[f"disk_turbo_{_m}"] = ("player_acx_template.asm", 2, 0, _m, 2)
+    VARIANTS[f"disk_delta_{_m}"] = ("player_acx_template.asm", 2, 0, _m, 3)
 # DELTA (TURBO against the last frame, with fills)
 for _m in ("bw", "quarter", "grey", "colour", "petscii", "petscii_mono"):
     VARIANTS[f"delta_{_m}"] = ("player_acx_template.asm", 0, 0, _m, 3)
@@ -93,7 +98,9 @@ def fill_template(fps: int, data_file: str, prg_file: str, player_file: str = "p
                  "@MODE@": str(MODES.get(mode, 0)), "@ENDMODE@": str(end_mode),
                  "@TARGET@": str(target), "@AUDIO@": str(sound),
                  "@TIMER@": str(timer), "@FORMAT@": str(fmt), "@ABANK@": "2", "@AENDBANK@": "3",
-                 "@AENDHI@": "$80", "@LOWER@": "0", "@BGCOL@": "0", "@FGCOL@": "5"}.items():
+                 "@AENDHI@": "$80", "@LOWER@": "0", "@BGCOL@": "0", "@FGCOL@": "5",
+                 "@NEEDPAGES@": "8", "@PREFILL@": "32", "@FIRST_T@": "1",
+                 "@FIRST_S@": "0"}.items():
         t = t.replace(k, v)
     return t
 
@@ -139,6 +146,8 @@ def assemble(fps: int, data: bytes, acme: str, initmem: int | None = None,
         (dp / "data.asm").write_text("\n".join(lines) + "\n", encoding="utf-8")
         (dp / "player.asm").write_text(fill_template(fps, "data.asm", "out.prg", quality=quality,
                                                      end_mode=end_mode), encoding="utf-8")
+        for inc in ("fastload_c64.asm", "fastload_drive.asm"):
+            (dp / inc).write_bytes((RES / inc).read_bytes())
         _acme(acme, d, "player.asm", initmem)
         return (dp / "out.prg").read_bytes()
 
@@ -229,6 +238,14 @@ def build(acme: str, quality: str = "full") -> tuple[bytes, dict]:
             "vsync_hz": VSYNC_HZ, "fps_min": FPS_RANGE[0], "fps_max": FPS_RANGE[-1],
             "code_size": code_size, "fps_patches": patches}
     _look_meta(meta, LOAD)
+    if "fl_drive" in _last_symbols:                       # the disk version
+        sy = _last_symbols
+        drive = sy["fl_drive"] - LOAD
+        meta["disk_patch"] = {"needpages": sy["needpages"] - LOAD,
+                              "prefill": sy["prefill"] - LOAD,
+                              "first_t": drive + sy["dl_first_t"] - 0x0500,
+                              "first_s": drive + sy["dl_first_s"] - 0x0500,
+                              "ring_lo": sy["RING_LO"], "ring_hi": sy["RING_HI"]}
     return base, meta
 
 

@@ -49,6 +49,12 @@ app and choose *Open*, or allow it in *System Settings › Privacy & Security*.
 - **Two more packers**: DELTA (TURBO against the last frame, with runs:
   about 30 % smaller, still fast) and DELTA + Huffman (nibble code: about
   half of TURBO, nearly ACX size, decodes faster than ACX)
+- **Disk version (.d64)**: one 1541 disk with about 164 KB for the film. The
+  player sends a fast loader into the drive and streams the data into a 45 KB
+  ring buffer while the film plays (about 1.1–1.4 KB/s). Black/white full or
+  quarter blocks with ACX, TURBO or DELTA, no sound; the speed check also
+  simulates the loader. Needs a real 1541 (or VICE with true drive
+  emulation), not an SD2IEC
 - **Flicker filter** for every packer and colour mode: a cell only changes if
   the new value lasts 2–4 frames (typically 10–45 % less data)
 - Late frames are now shown at once and the film catches up (real time)

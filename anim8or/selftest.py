@@ -110,6 +110,15 @@ def run(argv: list[str]) -> int:
         frames = cruncher.expand(cruncher.decode(data, win.result.settings.crunch_mode))
         assert frames == [f.tobytes() for f in win.result.cells], "EasyFlash check failed"
         log(f"GIF -> CRT (EasyFlash) ok: {win.result.frames} frames, {len(files.crt.read_bytes())} bytes")
+        from .core import d64 as d64mod
+        win.set_target("d64")
+        win.set_packer("delta")
+        files = win.export_to(Path(d) / "out", "selftest_disk")
+        assert files is not None, "D64 export failed"
+        img = files.d64.read_bytes()
+        assert len(img) == d64mod.IMAGE_SIZE, "D64 size"
+        assert files.prg.read_bytes()[:2] == bytes([1, 8]), "D64 player"
+        log(f"GIF -> D64 (DELTA) ok: {win.result.frames} frames, {len(img)} bytes")
         win.set_target("prg")
         win.set_colours("bw")
         win.set_packer("nibble")

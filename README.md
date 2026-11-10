@@ -34,6 +34,10 @@ motion): the data is usually 35–65 % of the nibble packer's size, and it makes
 - **End of the film** (ACX cruncher): loop forever or ask *PLAY AGAIN? (Y/N)*
 - **EasyFlash cartridge** (`.crt`, 1 MB for the animation): plays at power-on,
   with ACME source and data as separate files; nibble packer or ACX cruncher
+- **Disk** (`.d64`, about 164 KB for the animation): one 1541 disk; the
+  player sends a fast loader into the drive and streams the film while it
+  plays (black/white full or quarter blocks, ACX, TURBO or DELTA, no sound;
+  needs a real 1541 or VICE with true drive emulation)
 - **Sound** on the cartridge: the video's sound as 4-bit samples (4, 6 or
   8 kHz) through the SID volume, played by an NMI straight from the cartridge –
   never stutters, in step with the picture
@@ -69,7 +73,8 @@ Python 3.10 or newer.
 
 ## Using the result on the C64
 
-- **VICE:** drag `NAME.prg` into the emulator window (PAL model).
+- **VICE:** drag `NAME.prg` into the emulator window (PAL model). A `.d64`
+  too (`LOAD"*",8,1`, `RUN`; true drive emulation on, drive type 1541).
 - **Real C64:** copy `NAME.prg` to your floppy / SD2IEC / 1541 Ultimate and
   type `LOAD"NAME",8` and `RUN`.
 - **Change the player:** edit `NAME_player.asm` and build it with
@@ -87,6 +92,7 @@ Python 3.10 or newer.
 | `anim8or/core/cruncher.py` | the ACX cruncher and its reference decruncher |
 | `anim8or/resources/player_acx_template.asm` | the C64 player for ACX data (all modes, .prg and EasyFlash, sound) |
 | `anim8or/resources/easyflash_template.asm` | the EasyFlash cartridge: CRT header, start code, data banks |
+| `anim8or/core/d64.py`, `disk.py`, `resources/fastload_*.asm` | the disk version: D64 writer, the 1541 fast loader |
 | `anim8or/core/easyflash.py`, `audio.py` | cartridge stream and image, sound import and 4-bit samples |
 | `anim8or/resources/player*.bin` | the players assembled once (`tools/build_player.py`) |
 | `tests/` | unit tests, ACME comparison, 6502 emulator test, UI test |

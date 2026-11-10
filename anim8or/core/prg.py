@@ -45,6 +45,10 @@ DATA_ENDS = {"full": DATA_START + DATA_LIMIT, "quarter": DATA_START + DATA_LIMIT
 
 
 FORMAT_PREFIX = {2: "turbo", 3: "delta", 4: "huff"}
+for _f in ("acx", "turbo", "delta"):
+    for _m in ("bw", "quarter"):
+        PLAYER_FILES[f"disk_{_f}_{_m}"] = f"player_disk_{_f}_{_m}"
+        DATA_ENDS[f"disk_{_f}_{_m}"] = 0xD000
 _ALL_MODES = ("bw", "quarter", "grey", "colour", "petscii", "petscii_mono")
 for _f in ("delta", "huff"):
     for _m in _ALL_MODES:

@@ -68,6 +68,7 @@ PACKER_HINT = {
 TARGET_TEXT = {
     "prg": "Program  (.prg, about 48 KB)",
     "easyflash": "EasyFlash cartridge  (.crt, about 1 MB)",
+    "d64": "Disk  (.d64, 160 KB, streams from the 1541)",
 }
 SOUND_TEXT = {"off": "No sound", "4k": "Sound  4 kHz", "6k": "Sound  6 kHz", "8k": "Sound  8 kHz"}
 COLOURS_TEXT = {
@@ -172,6 +173,9 @@ class MainWindow(QMainWindow):
             saved_steady = 1
         if saved_steady in project.STEADY:
             self.steady_combo.setCurrentIndex(project.STEADY.index(saved_steady))
+        if self.target() == "d64" and (self.colours() != "bw"
+                                       or self.packer() not in project.DISK_PACKERS):
+            self._updating_combo(lambda: self.set_target("prg"))
         self.ask_cb.setChecked(str(self.settings_store.value("ask_again", "false")).lower()
                                in ("true", "1"))
         self._update_mode_widgets()
@@ -866,9 +870,13 @@ class MainWindow(QMainWindow):
         ef = self.target() == "easyflash"
         has_audio = bool(self.clip is not None and getattr(self.clip, "has_audio", False))
         self.sound_combo.setEnabled(ef and has_audio)
+        self.sound_combo.setVisible(self.target() != "d64")
         self.sound_box.setVisible(ef and has_audio)
         self.sound_box.setEnabled(ef and has_audio and self.sound() != "off")
-        if not ef:
+        if self.target() == "d64":
+            self.sound_hint.setText("The disk version has no sound (the drive is busy "
+                                    "with the picture).")
+        elif not ef:
             self.sound_hint.setText("Sound is possible on the EasyFlash cartridge.")
         elif self.clip is not None and not has_audio:
             self.sound_hint.setText("This file has no sound.")
@@ -877,11 +885,17 @@ class MainWindow(QMainWindow):
             self.sound_hint.setText(f"4-bit samples: {kb:.1f} KB per second.")
         else:
             self.sound_hint.setText("")
+        disk = self.target() == "d64"
         model = self.colours_combo.model()
         for i, k in enumerate(project.COLOUR_MODES):
             item = model.item(i)
             if item is not None:
-                item.setEnabled(k == "bw" or acx)
+                item.setEnabled(k == "bw" or acx and not disk)
+        pmodel = self.packer_combo.model()
+        for i, k in enumerate(project.PACKERS):
+            item = pmodel.item(i)
+            if item is not None:
+                item.setEnabled(not disk or k in project.DISK_PACKERS)
         qmodel = self.quality_combo.model()
         qitem = qmodel.item(project.QUALITIES.index("quarter"))
         if qitem is not None:
@@ -911,7 +925,8 @@ class MainWindow(QMainWindow):
                 "colour": "16 COLOURS", "grey": "GREY", "mono": "ONE COLOUR"}[
                 self.petscheme_combo.currentData() or "colour"]
         self.c64_pane.title.setText(title)
-        self.export_btn.setText("Export ASM + CRT…" if ef else "Export ASM + PRG…")
+        self.export_btn.setText("Export ASM + CRT…" if ef else
+                                "Export ASM + D64…" if disk else "Export ASM + PRG…")
 
     def apply_settings(self, s: project.Settings) -> None:
         self._updating = True
@@ -974,6 +989,11 @@ class MainWindow(QMainWindow):
         self.settings_store.setValue("target", t)
         if t == "easyflash":
             self.ask_cb.setChecked(True)            # a cartridge asks at the end
+        if t == "d64":                              # black/white, ACX / TURBO / DELTA
+            if self.colours() != "bw":
+                self._updating_combo(lambda: self.set_colours("bw"))
+            if self.packer() not in project.DISK_PACKERS:
+                self._updating_combo(lambda: self.set_packer("acx"))
         self._update_mode_widgets()
         self._fps_warning()
         self._changed()
@@ -1013,12 +1033,23 @@ class MainWindow(QMainWindow):
         r = self.result
         if r is None or r.settings.packer == "nibble" or not hasattr(r.stats, "frame_info"):
             return False
-        from ..core import speed
+        from ..core import disk, speed
         mode = r.settings.crunch_mode
         if r.settings.packer in ("turbo", "delta", "huff"):
             mode = r.settings.packer + "_" + mode
-        rep = speed.check(r.stats.frame_info, mode, r.settings.fps,
-                          r.settings.period if r.sound else None)
+        if r.settings.target == "d64":
+            try:
+                rep = disk.speed_check(r.stats.frame_info, r.settings.crunch_mode,
+                                       r.settings.format, r.settings.fps)
+            except disk.DiskError as e:
+                self.fps_warning.setText(f"⚠ {e}")
+                self.fps_warning.setObjectName("warning")
+                self._restyle(self.fps_warning)
+                self.fps_warning.setVisible(True)
+                return True
+        else:
+            rep = speed.check(r.stats.frame_info, mode, r.settings.fps,
+                              r.settings.period if r.sound else None)
         self.fps_warning.setText(rep.text())
         self.fps_warning.setObjectName("muted" if rep.ok else "warning")
         self._restyle(self.fps_warning)
@@ -1125,7 +1156,8 @@ class MainWindow(QMainWindow):
         elif pct > 90:
             self._set_mem_state("warn", "⚠ Almost full")
         else:
-            self._set_mem_state("ok", "✔ Fits into the C64")
+            self._set_mem_state("ok", "✔ Fits on the disk" if r.settings.target == "d64"
+                                else "✔ Fits into the C64")
         q = {"bw": "black/white", "quarter": "quarter blocks", "grey": "grey",
              "colour": "16 colours", "petscii": "PETSCII",
              "petscii_mono": "PETSCII"}[r.settings.crunch_mode]
@@ -1137,6 +1169,8 @@ class MainWindow(QMainWindow):
                 pk += f"  ·  sound {r.sound_bytes:,} B"
             elif r.sound_note:
                 pk += "  ·  no sound"
+        elif r.settings.target == "d64":
+            pk += "  ·  disk"
         rate = f"{r.size / r.duration:,.0f} B/s  ·  " if r.duration else ""
         self.mem_info.setText(f"{r.frames:,} frames  ·  {fmt_time(r.duration)}  ·  "
                               f"{r.settings.fps} fps  ·  {q}  ·  {rate}{pk}")
@@ -1282,11 +1316,13 @@ class MainWindow(QMainWindow):
             return
         start_dir = self.settings_store.value("export_dir", str(Path.home()))
         cart = r.settings.target == "easyflash"
-        ext = ".crt" if cart else ".prg"
+        dsk = r.settings.target == "d64"
+        ext = ".crt" if cart else ".d64" if dsk else ".prg"
         default = Path(start_dir) / (exporter.safe_base_name(self.clip.name) + ext)
         path, _ = QFileDialog.getSaveFileName(
             self, "Export: choose folder and name", str(default),
-            "EasyFlash cartridge (*.crt)" if cart else "C64 program (*.prg)")
+            "EasyFlash cartridge (*.crt)" if cart else "1541 disk (*.d64)" if dsk
+            else "C64 program (*.prg)")
         if not path:
             return
         self.export_to(Path(path).parent, Path(path).stem)
@@ -1304,6 +1340,11 @@ class MainWindow(QMainWindow):
                     r.data, r.bits, r.settings.fps, folder, base, title=title,
                     crunch_mode=r.settings.crunch_mode, quarter=r.quarter, period=period,
                     sound=sound, end_mode=self.end_mode(), nibble=fmt, look=r.settings.look)
+            elif r.settings.target == "d64":
+                files = exporter.export_d64(
+                    r.data, r.bits, r.settings.fps, folder, base, title=title,
+                    crunch_mode=r.settings.crunch_mode, fmt=fmt, end_mode=self.end_mode(),
+                    frame_info=r.stats.frame_info)
             else:
                 files = exporter.export(r.data, r.bits, r.settings.fps, folder, base,
                                         title=title, quarter=r.quarter,
@@ -1323,6 +1364,11 @@ class MainWindow(QMainWindow):
                 how = ("The .crt starts the film at power-on: in VICE drag it into the window "
                        "(or x64sc -cartcrt), on a real C64 write it to an EasyFlash with EasyProg "
                        "or use an Ultimate / Kung Fu Flash.")
+            elif isinstance(files, exporter.DiskFiles):
+                how = ("Start the disk with LOAD\"*\",8,1 and RUN. The film streams from the "
+                       "disk with a fast loader: it needs a real 1541 (or a fully compatible "
+                       "drive, e.g. the Ultimate's 1541 emulation, or VICE with true drive "
+                       "emulation) - SD2IEC and similar devices do not run it.")
             else:
                 how = ("The .prg runs directly in VICE or on a C64 (LOAD\"" + files.prg.stem.upper()
                        + "\",8,1 and RUN).")

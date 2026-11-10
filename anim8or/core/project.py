@@ -58,7 +58,10 @@ DEFAULT_COLOURS = "bw"
 
 # Output: "prg" = a single program, "easyflash" = an EasyFlash cartridge (.crt,
 # about 1 MB, ACX cruncher only). Sound only on the cartridge.
-TARGETS = ("prg", "easyflash")
+# "d64" = a 1541 disk: the player streams the data from the disk with a fast
+# loader (black/white full or quarter blocks, ACX, TURBO or DELTA, no sound).
+TARGETS = ("prg", "easyflash", "d64")
+DISK_PACKERS = ("acx", "turbo", "delta")
 DEFAULT_TARGET = "prg"
 SOUNDS = ("off",) + tuple(audio.RATES)
 DEFAULT_SOUND = "off"
@@ -116,7 +119,7 @@ class Settings:
     quality: str = DEFAULT_QUALITY        # "full" or "quarter"
     packer: str = DEFAULT_PACKER          # "nibble" or "acx"
     colours: str = DEFAULT_COLOURS        # "bw", "grey" or "colour"
-    target: str = DEFAULT_TARGET          # "prg" or "easyflash"
+    target: str = DEFAULT_TARGET          # "prg", "easyflash" or "d64"
     sound: str = DEFAULT_SOUND            # "off", "4k", "6k", "8k" (EasyFlash only)
     fx: audio.SoundFx = field(default_factory=audio.SoundFx)   # how the sound is prepared
     petscii_set: str = "all"              # PETSCII: "all", "full", "text", "chars"
@@ -133,6 +136,8 @@ class Settings:
             raise ValueError("grey and colour need the cruncher and full blocks")
         if self.sound != "off" and self.target != "easyflash":
             raise ValueError("sound only on the EasyFlash cartridge")
+        if self.target == "d64" and (self.colours != "bw" or self.packer not in DISK_PACKERS):
+            raise ValueError("the disk: black/white with ACX, TURBO or DELTA")
         if self.steady not in STEADY:
             raise ValueError("bad flicker filter")
         from . import petscii
@@ -234,6 +239,9 @@ def data_limit(s: Settings) -> int:
     from . import prg
     if s.target == "easyflash":
         return easyflash.DATA_LIMIT
+    if s.target == "d64":
+        from . import disk
+        return disk.capacity(s.crunch_mode, s.format)
     if s.packer == "nibble":
         return packer.DATA_LIMIT
     return prg.data_limit(prg.player_key(crunch_mode=s.crunch_mode, turbo=s.format))

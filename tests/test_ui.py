@@ -221,6 +221,40 @@ class UiTest(unittest.TestCase):
         w.close()
 
     @unittest.skipUnless(have_module("av"), "PyAV not installed")
+    def test_d64_disk(self):
+        from anim8or.core import disk, project
+        w = self.make_window()
+        w.set_target("prg")
+        w.set_packer("huff")
+        w.open_file(str(DATA / "clip_16x9.mp4"))
+        w.set_colours("colour")
+        w.set_target("d64")                              # black/white, ACX/TURBO/DELTA
+        self.assertEqual(w.colours(), "bw")
+        self.assertEqual(w.packer(), "acx")
+        pm = w.packer_combo.model()
+        for i, k in enumerate(project.PACKERS):
+            self.assertEqual(pm.item(i).isEnabled(), k in project.DISK_PACKERS, k)
+        cm = w.colours_combo.model()
+        self.assertFalse(cm.item(project.COLOUR_MODES.index("grey")).isEnabled())
+        self.assertEqual(w.sound(), "off")
+        self.assertIn("D64", w.export_btn.text())
+        self.assertIn("disk", w.mem_info.text())
+        self.assertEqual(w.result.limit, disk.capacity("bw", 0))
+        self.assertTrue(w.fps_warning.text())               # the speed check with the loader
+        w.set_packer("delta")
+        w.set_quality("quarter")
+        w.frame_slider.setValue(w.result.frames // 2)
+        self.shot(w, "15_d64")
+        with tempfile.TemporaryDirectory() as d:
+            files = w.export_to(Path(d), "disk")
+            self.assertEqual(len(files.d64.read_bytes()), 174848)
+            self.assertTrue(files.player_asm.exists() and files.loader_drive.exists())
+            self.assertIn("TARGET     = 2", files.player_asm.read_text())
+        w.set_target("prg")
+        self.assertEqual(w.result.settings.target, "prg")
+        w.close()
+
+    @unittest.skipUnless(have_module("av"), "PyAV not installed")
     def test_petscii_and_flicker_filter(self):
         from anim8or.core import cruncher
         w = self.make_window()

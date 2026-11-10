@@ -111,16 +111,19 @@ FORMAT     = @FORMAT@          ; 0 = ACX cruncher data, 1 = ANIM8OR nibble packe
     !error "MODE must be 0..5"
 }
 
-!if AUDIO and TARGET = 0 {
+!if AUDIO and TARGET != 1 {
     !error "sound is only available on the EasyFlash cartridge"
 }
-!if FORMAT = 1 and (TARGET = 0 or MODE > 1) {
+!if TARGET = 2 and (MODE > 1 or FORMAT = 1 or FORMAT = 4) {
+    !error "the disk version: black/white or quarter blocks, ACX, TURBO or DELTA"
+}
+!if FORMAT = 1 and (TARGET != 1 or MODE > 1) {
     !error "the nibble format is used here only on the EasyFlash, black/white or quarter blocks"
 }
 
 
 !cpu 6510
-!if TARGET = 0 {
+!if TARGET != 1 {
 !to "@PRG_FILE@", cbm
 }
 
@@ -185,6 +188,7 @@ CELLS       = 1000
 }
 TARGET_PRG  = 0
 TARGET_EF   = 1
+TARGET_DISK = 2         ; a program on a D64; the data streams from the disk (STEP 12)
 !if TARGET = TARGET_EF {
 PORT01      = $37       ; 16K cartridge mode: ROML $8000, ROMH $a000, KERNAL
 EF_BANK     = $de00     ; EasyFlash bank register
@@ -246,7 +250,7 @@ bank    = ZP + 17       ; 1: EasyFlash bank of the picture data
 ; STEP 2 - THE BASIC LINE   2026 SYS2061
 ; =============================================================================
 
-!if TARGET = TARGET_PRG {
+!if TARGET != TARGET_EF {
 * = $0801
 }
         !word basic_end
@@ -270,6 +274,9 @@ basic_end:
 ; =============================================================================
 
 start:                                  ; = $080d (PETSCII: $1400)
+!if TARGET = TARGET_DISK {
+        jsr disk_first                  ; STEP 12: the fast loader into the drive
+}
         sei
         lda #$2f
         sta $00                         ; processor port: the usual directions
@@ -412,6 +419,9 @@ start:                                  ; = $080d (PETSCII: $1400)
         bne -
 }
         jsr rewind                      ; read pointer = first data byte
+!if TARGET = TARGET_DISK {
+        jsr disk_init                   ; STEP 12: fill the buffer from the disk
+}
 
 ; ---- 3.5  Raster interrupt ------------------------------------------------------
         lda #<irq
@@ -437,7 +447,14 @@ start:                                  ; = $080d (PETSCII: $1400)
 !zone mainloop
 mainloop:
 -       lda ready                       ; wait until the hidden screen is free
+!if TARGET = TARGET_DISK {
+        beq +
+        jsr feed                        ; (meanwhile: load from the disk)
+        jmp -
++       jsr ensure                      ; enough data for the next frame
+} else {
         bne -
+}
         lda shown                       ; hidden screen = destination
         bne +
         lda #<((SCREEN_A - SCREEN_B) >> 8) ; sdelta: visible - hidden (high bytes)
@@ -1271,6 +1288,14 @@ frame:
 ; ---- the next page of data (EasyFlash: at $c000 the next bank) -------------
 nextpage:
         inc cp+1
+!if TARGET = TARGET_DISK {
+        lda cp+1                        ; the ring buffer (STEP 12)
+        cmp #RING_HI
+        bne +
+        lda #RING_LO
+        sta cp+1
++       dec fill
+}
 !if TARGET = TARGET_EF and FORMAT != 4 {
         lda cp+1
         cmp #$c0
@@ -1325,10 +1350,30 @@ rdptr = * + 1
         sta EF_BANK
 +       pla
 }
+!if TARGET = TARGET_DISK {
+        pha                             ; the ring buffer (STEP 12)
+        lda rdptr+1
+        cmp #RING_HI
+        bne +
+        lda #RING_LO
+        sta rdptr+1
++       dec fill                        ; one page less ahead
+        pla
+}
         rts
 
 ; ---- 6.3  rewind: read from the first data byte again -------------------------
-rewind: lda #<DATA_ADDR
+rewind:
+!if TARGET = TARGET_DISK {
+        lda disk_ok                     ; disk: the data goes on in the buffer
+        cmp #2                          ; (the drive starts the file again
+        bne +                           ; after its end) - only the bit buffer
+        lda #$80
+        sta bitbuf
+        rts
++
+}
+        lda #<DATA_ADDR
         sta rdptr
         lda #>DATA_ADDR
         sta rdptr+1
@@ -2104,6 +2149,9 @@ the_end:
         jmp .wait
 .yes:   jmp start                       ; play everything again
 .no:
+!if TARGET = TARGET_DISK {
+        jsr fl_stop                     ; the drive leaves the fast loader
+}
 !if TARGET = TARGET_EF {
         lda #$04                        ; EasyFlash off, so BASIC starts
         sta EF_CONTROL
@@ -2403,6 +2451,105 @@ aend_bank: !byte @AENDBANK@          ; the page behind the last sample:
 aend_hi:   !byte @AENDHI@        ;   bank and high byte of the address
 }
 
+!if TARGET = TARGET_DISK {
+; =============================================================================
+; STEP 12 - THE DISK VERSION: STREAMING WITH THE FAST LOADER
+; =============================================================================
+; The fast loader (fastload_c64.asm, fastload_drive.asm) runs in the 1541 and
+; sends the sectors of "ANIM8OR DATA" one after the other; after the end of
+; the file it starts again with the first sector. The C64 writes them into a
+; ring buffer (RING_LO .. RING_HI-1; page RING_HI is a copy of RING_LO, so a
+; TURBO span may run over the end). "fill" counts the pages that are complete
+; ahead of the page being decoded. The main loop loads a few bytes whenever it
+; waits for the screen switch (feed); before a frame it makes sure that the
+; frame is completely in the buffer (ensure).
+CHUNK = 8                               ; bytes per feed (about 5000 cycles)
+FL_FIRST_T = @FIRST_T@                  ; the first sector of "ANIM8OR DATA" on the
+FL_FIRST_S = @FIRST_S@                  ; disk (track, sector; set by the app)
+!zone disk
+disk_first:                             ; (KERNAL on) the drive part, once
+        lda disk_ok
+        bne +
+        jsr fl_upload
+        lda #1
+        sta disk_ok
++       rts
+
+disk_init:                              ; (after SEI) the buffer, once
+        lda disk_ok
+        cmp #2
+        beq .done
+        jsr fl_init
+        lda #0
+        sta fill
+        sta insec
+        sta wptr
+        lda #RING_LO
+        sta wptr+1
+        lda #2
+        sta disk_ok
+-       jsr feed                        ; fill the buffer before the film starts
+        lda fill
+        cmp prefill
+        bcc -
+.done:  rts
+
+ensure:                                 ; the next frame must be in the buffer
+-       lda fill
+        cmp needpages
+        bcs +
+        jsr feed
+        jmp -
++       rts
+
+feed:   lda insec                       ; in the middle of a sector?
+        bne .go
+        lda fill
+        cmp #RING_PAGES - 3             ; (the buffer is full)
+        bcs .rts
+        jsr fl_ready                    ; a sector ready in the drive?
+        bpl .rts
+        jsr fl_get                      ; its length
+        sta insec
+        bne .go
+        jsr fl_end                      ; 0: the end of the file (the drive
+.rts:   rts                             ; starts again with the first sector)
+.go:    lda #CHUNK
+        sta fcnt
+.byte:  jsr fl_get
+wptr = * + 1
+        sta $ffff                       ; (address changed by the code)
+        ldx wptr+1
+        cpx #RING_LO
+        bne +
+        ldx wptr                        ; the first page also into the copy
+        sta RING_HI * 256,x
++       inc wptr
+        bne +
+        inc wptr+1                      ; a page is complete
+        lda wptr+1
+        cmp #RING_HI
+        bne ++
+        lda #RING_LO
+        sta wptr+1
+++      inc fill
++       dec insec
+        beq .end
+        dec fcnt
+        bne .byte
+        rts
+.end:   jmp fl_end                      ; the sector is complete
+
+disk_ok:   !byte 0      ; 1 = the drive part runs, 2 = the buffer is set up
+fill:      !byte 0      ; complete pages ahead of the page being decoded
+insec:     !byte 0      ; bytes of the current sector still to come
+fcnt:      !byte 0
+needpages: !byte @NEEDPAGES@      ; pages a frame may need (set by the app)
+prefill:   !byte @PREFILL@     ; pages loaded before the film starts (set by the app)
+
+!source "fastload_c64.asm"
+}
+
 player_end:                             ; (the EasyFlash start code copies the
                                         ; player from $8000 up to here)
 
@@ -2420,7 +2567,19 @@ DATA_ADDR = anim_start
 !if anim_end > DATA_END {
     !error "animation data too large for this player. Use 'Fit to memory'."
 }
-} else {
+}
+!if TARGET = TARGET_DISK {
+; Disk: the data is the file "ANIM8OR DATA"; it streams into the ring buffer
+; behind the player (STEP 12). (A data file, if any, is not used.)
+anim_start:
+        !source "@DATA_FILE@"
+anim_end:
+RING_LO   = (anim_start + $1ff) >> 8    ; first page of the ring buffer
+RING_HI   = $cf                         ; ... the page behind it: a copy of the first
+RING_PAGES = RING_HI - RING_LO
+DATA_ADDR = RING_LO * 256
+}
+!if TARGET = TARGET_EF {
 ; EasyFlash: the data is in the cartridge, from bank 1 at $8000 (see the
 ; cartridge file that includes this player).
 DATA_ADDR = $8000

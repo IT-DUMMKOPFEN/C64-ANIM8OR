@@ -33,6 +33,9 @@ and played by a small, flicker-free player program on the C64.</p>
 <li><a href="#again">Loop forever or ask PLAY AGAIN?</a></li>
 <li><a href="#easyflash">EasyFlash cartridge (about 1 MB)</a></li>
 <li><a href="#sound">Sound on the cartridge</a></li>
+<li><a href="#turbo">TURBO &ndash; the fast format for high frame rates</a></li>
+<li><a href="#delta">DELTA and DELTA + Huffman</a></li>
+<li><a href="#d64">Disk (.d64) &ndash; the film streams from the 1541</a></li>
 </ol>
 
 <!-- ================================================================== -->
@@ -604,7 +607,8 @@ question. <b>Y</b> plays everything again, <b>N</b> resets the C64.</p>
 
 <!-- ================================================================== -->
 <h2><a name="easyflash"></a>19. EasyFlash cartridge (about 1 MB)</h2>
-<p>Under <b>Output</b> choose <b>EasyFlash cartridge</b>. Instead of a .prg the
+<p>Under <b>Output</b> choose <b>EasyFlash cartridge</b> (for a disk see
+<a href="#d64">section 23</a>). Instead of a .prg the
 export makes a cartridge image (<code>.crt</code>) with
 <b>1,032,192 bytes</b> for the animation &ndash; about 21 times as much as a
 program. Plug it in (VICE: drag it into the window or <code>x64sc -cartcrt
@@ -750,6 +754,53 @@ a buffer and draws it with the DELTA decoder.</p>
 19&nbsp;% more data than ACX), DELTA was on time (52&nbsp;% more than ACX). At
 20&nbsp;fps only DELTA and TURBO keep up. The speed check under the frame rate
 knows all packers.</p>
+
+<!-- ================================================================== -->
+<h2><a name="d64"></a>23. Disk (.d64) &ndash; the film streams from the 1541</h2>
+<p>Under <b>Output</b> choose <b>Disk (.d64)</b>. The export makes one disk image
+with two files: the player <code>ANIM8OR</code> and the data
+<code>ANIM8OR DATA</code> &ndash; up to about <b>164&nbsp;KB</b> of film, more than
+three times a program. Start it with <code>LOAD"*",8,1</code> and <code>RUN</code>.</p>
+<p>The player first sends a small <b>fast loader</b> into the 1541 (into the
+drive&rsquo;s own memory). The drive then reads the data file sector by sector and
+hands the bytes to the C64 one bit at a time; the C64 sets the pace, so no
+exact timing is needed. The C64 puts them into a ring buffer of about 45&nbsp;KB
+(behind the player, up to $CEFF) and fetches a few bytes whenever it waits for
+the next frame. Before the film starts it fills the buffer a little; at the end
+of the file the drive simply starts again with the first sector, so the film
+loops without a break (or asks PLAY AGAIN?).</p>
+<table>
+<tr><th>What</th><th>The disk version</th></tr>
+<tr><td>Picture</td><td>black/white, full blocks (40&nbsp;&times;&nbsp;25) or quarter blocks (80&nbsp;&times;&nbsp;50)</td></tr>
+<tr><td>Packers</td><td>ACX, TURBO, DELTA</td></tr>
+<tr><td>Sound</td><td>none &ndash; the C64 needs its time for the loader</td></tr>
+<tr><td>Speed of the loader</td><td>about 1.1&ndash;1.4&nbsp;KB per second (measured in VICE with a real 1541)</td></tr>
+</table>
+<p><b>Which packer?</b> Black/white needs about 0.2&ndash;0.8&nbsp;KB per second,
+which the loader manages with every packer. Quarter blocks need more: ACX and
+DELTA are fine up to about 10&ndash;15&nbsp;fps; TURBO with quarter blocks needs
+1.4&nbsp;KB per second already at 10&nbsp;fps, which only works for short films.
+The <b>speed check</b> under the frame rate simulates the buffer and the loader
+and warns: <i>&ldquo;The disk is too slow for this&rdquo;</i>. The bar at the bottom
+shows the bytes per second of the film.</p>
+<p><b>Drives:</b> the fast loader runs inside the drive, so it needs a real
+1541 or 1541-II (or a fully compatible drive, e.g. the 1541 emulation of the
+Ultimate&nbsp;64 / 1541 Ultimate). SD2IEC and similar devices cannot run drive
+code. In VICE the true drive emulation must be on (it is by default; drive
+type 1541).</p>
+<p>The export writes:</p>
+<table>
+<tr><th>File</th><th>Content</th></tr>
+<tr><td><code>NAME.d64</code></td><td>the disk image (player and data)</td></tr>
+<tr><td><code>NAME_player.asm</code></td><td>the player (STEP 12: streaming); <code>acme NAME_player.asm</code> builds <code>NAME.prg</code></td></tr>
+<tr><td><code>fastload_c64.asm</code>, <code>fastload_drive.asm</code></td><td>the fast loader: the C64 part and the drive part (included by the player)</td></tr>
+<tr><td><code>NAME.prg</code></td><td>the player exactly as it is on the disk</td></tr>
+<tr><td><code>NAME_data.bin</code></td><td>the animation data (the file <code>ANIM8OR DATA</code>)</td></tr>
+</table>
+<p>The player knows where the data file starts on the disk (track and sector,
+in the comment at the top of the player). To put a changed player onto the
+disk: <code>c1541 NAME.d64 -delete anim8or -write NAME.prg anim8or</code> (the
+data stays where it is).</p>
 
 <p class="muted">{{APP}} {{VERSION}} &middot; {{STATUS}} tool &middot; idea and packer by {{AUTHOR}} &middot; MIT License</p>
 </body></html>

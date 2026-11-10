@@ -163,6 +163,11 @@ class SpeedReport:
     def text(self) -> str:
         if self.ok:
             return f"✔ C64 speed: keeps up (uses about {self.load:.0%} of the time)"
+        if self._disk and self._starved > 0.05:
+            return (f"⚠ The disk is too slow for this: {self.late} of {self.frames} frames "
+                    f"come late (up to {self.max_late:.1f} s) - the loader reads about "
+                    "1.2 KB per second. Lower the frame rate, use full blocks or ACX, "
+                    "or the flicker filter.")
         return (f"⚠ The C64 is too slow for this: {self.late} of {self.frames} frames come "
                 f"late (up to {self.max_late:.1f} s). Lower the frame rate"
                 + (" or the sound rate" if self._sound else "")
@@ -173,10 +178,25 @@ class SpeedReport:
 
     _sound: bool = False
     _mode: str = ""
+    _disk: bool = False
+    _starved: float = 0.0
 
 
-def check(frame_info: list, mode: str, fps: int, period: int | None = None) -> SpeedReport:
-    """frame_info: CrunchStats.frame_info of the ACX data (written frames in order)."""
+def frame_bytes(info, mode: str) -> int:
+    """Bytes of a written frame in the data stream."""
+    if mode.startswith(("turbo", "delta_", "huff_")):
+        return info[7]
+    return math.ceil(info[7] / 8) + 2              # ACX: its bits (+ the frame header)
+
+
+def check(frame_info: list, mode: str, fps: int, period: int | None = None,
+          disk: tuple[float, int, int, float] | None = None) -> SpeedReport:
+    """frame_info: CrunchStats.frame_info of the ACX data (written frames in order).
+
+    disk: the D64 version (bytes per second of the loader, bytes in the ring
+    buffer, bytes loaded before the film starts, C64 cycles per loaded byte).
+    A frame can only be drawn when its bytes are in the buffer; the C64 also
+    pays for every byte it receives."""
     avail = RASTER - BADLINES - IRQ
     if period:
         avail -= NMI_PER_SAMPLE * RASTER / period
@@ -191,11 +211,30 @@ def check(frame_info: list, mode: str, fps: int, period: int | None = None) -> S
     max_late = 0.0
     end_late = 0.0
     busy = 0.0
+    if disk:
+        cap, ring, have, per_byte = disk
+        # the loader runs while the C64 does not draw: bytes per raster frame
+        rate = min(cap / 50.0, avail / per_byte)
+        used = 0                                   # bytes taken out of the buffer
+        loaded = float(have)                       # bytes put into the buffer
+        free = 0.0                                 # raster frame the C64 is free from
+    starved = 0.0
     for i, info in enumerate(frame_info):
         cyc = frame_cycles(info, prev_new, mode) * MARGIN
+        start = max(done_prev, shown_prev) if i else 0.0
+        if disk:
+            nb = frame_bytes(info, mode)
+            if start > free:
+                loaded = min(loaded + (start - free) * rate, used + ring)
+            want = used + nb + 512                 # the player waits for 2 more pages
+            if loaded < want:                      # wait for the disk
+                wait = (want - loaded) / rate
+                starved += wait
+                start += wait
+                loaded = want
+            used += nb
         busy += cyc
         dur = cyc / avail                          # raster frames
-        start = max(done_prev, shown_prev) if i else 0.0
         done = start + dur
         due = math.ceil(t_tick * per_tick - 1e-9)
         if i == 0:
@@ -208,6 +247,8 @@ def check(frame_info: list, mode: str, fps: int, period: int | None = None) -> S
             max_late = max(max_late, lateness)
         end_late = lateness
         shown_prev, done_prev = shown, done
+        if disk:
+            free = done
         t_tick += info[0]
         prev_new = info[2] if mode.startswith(("delta_", "huff_")) else \
             0 if turbo else info[5] + info[6]
@@ -215,6 +256,8 @@ def check(frame_info: list, mode: str, fps: int, period: int | None = None) -> S
     r = SpeedReport(len(frame_info), late, max_late, end_late, min(1.0, busy / (total * avail)))
     r._sound = bool(period)
     r._mode = mode
+    r._disk = disk is not None
+    r._starved = starved / 50.0
     return r
 
 

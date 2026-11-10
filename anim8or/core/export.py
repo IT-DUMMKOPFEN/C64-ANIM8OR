@@ -52,7 +52,8 @@ def files_for(folder: Path, base: str) -> ExportFiles:
 def player_source(fps: int, base: str, title: str, quarter: bool = False,
                   crunch_mode: str | None = None, end_mode: int = 0, target: int = 0,
                   sound: bool = False, timer: int = 123, abank: int = 2, aend_bank: int = 3,
-                  aend_hi: int = 0x80, fmt: int = 0, look: dict | None = None) -> str:
+                  aend_hi: int = 0x80, fmt: int = 0, look: dict | None = None,
+                  disk: dict | None = None) -> str:
     if crunch_mode is not None or target == 1:
         name = "player_acx_template.asm"
     else:
@@ -69,7 +70,11 @@ def player_source(fps: int, base: str, title: str, quarter: bool = False,
               "@AENDHI@": f"${aend_hi:02x}",
               "@LOWER@": str(int((look or {}).get("lower", 0))),
               "@BGCOL@": str((look or {}).get("bg", 0)),
-              "@FGCOL@": str((look or {}).get("fg", 5))}
+              "@FGCOL@": str((look or {}).get("fg", 5)),
+              "@NEEDPAGES@": str((disk or {}).get("needpages", 8)),
+              "@PREFILL@": str((disk or {}).get("prefill", 32)),
+              "@FIRST_T@": str((disk or {}).get("first_t", 1)),
+              "@FIRST_S@": str((disk or {}).get("first_s", 0))}
     for k, v in values.items():
         t = t.replace(k, v)
     return t
@@ -298,4 +303,83 @@ def export_easyflash(data: bytes, bits, fps: int, folder: str | Path, base: str,
     files.build_bat.write_bytes(bat.encode("ascii"))
     files.crt.write_bytes(easyflash.build_crt(data, crunch_mode, fps, snd, timer,
                                               end_mode, title, nibble, look))
+    return files
+
+
+# ---------------------------------------------------------------------------
+# D64 disk
+# ---------------------------------------------------------------------------
+
+@dataclass
+class DiskFiles:
+    d64: Path
+    player_asm: Path
+    prg: Path
+    data_bin: Path
+    loader_c64: Path
+    loader_drive: Path
+
+    def all(self) -> list[Path]:
+        return [self.d64, self.player_asm, self.prg, self.data_bin,
+                self.loader_c64, self.loader_drive]
+
+
+def disk_files_for(folder: Path, base: str) -> DiskFiles:
+    return DiskFiles(folder / f"{base}.d64", folder / f"{base}_player.asm",
+                     folder / f"{base}.prg", folder / f"{base}_data.bin",
+                     folder / "fastload_c64.asm", folder / "fastload_drive.asm")
+
+
+def d64_title(title: str) -> str:
+    """The disk name: 16 characters, letters, digits, space and a few signs."""
+    t = re.sub(r"[^A-Z0-9 .!-]+", " ", title.upper()).strip()
+    return (t or "ANIM8OR")[:16]
+
+
+def export_d64(data: bytes, bits, fps: int, folder: str | Path, base: str,
+               title: str = "", crunch_mode: str = "bw", fmt: int = 0,
+               end_mode: int = 0, frame_info: list | None = None) -> DiskFiles:
+    """Write NAME.d64 (player "ANIM8OR" + "ANIM8OR DATA"), NAME_player.asm (with
+    fastload_c64.asm and fastload_drive.asm it builds NAME.prg with ACME - the
+    player on the disk), NAME.prg and NAME_data.bin (the data file)."""
+    from . import disk
+    if len(bits) == 0:
+        raise ExportError("There are no frames to export.")
+    if frame_info is None:
+        raise ExportError("internal: the frame list is missing")
+    quarter = crunch_mode == "quarter"
+    if fmt:
+        verify(data, bits, quarter, crunch_mode, fmt)
+    else:
+        verify(data, bits, quarter, crunch_mode)
+    folder = Path(folder)
+    folder.mkdir(parents=True, exist_ok=True)
+    base = safe_base_name(base)
+    files = disk_files_for(folder, base)
+    title = re.sub(r"[^ -~]+", "?", title or base)[:60]
+    try:
+        img, player, values = disk.build(data, fps, crunch_mode, fmt, end_mode, frame_info,
+                                         d64_title(title))
+    except disk.DiskError as e:
+        raise ExportError(f"The animation does not fit on the disk: {e}. "
+                          "Use 'Fit to memory'.") from e
+    src = player_source(fps, base, title, quarter, crunch_mode, end_mode, target=2,
+                        fmt=int(fmt), disk=values)
+    src = src.replace(f'!source "{base}_data.asm"', "; (no data: it streams from the disk)")
+    start = next(x for x in src.splitlines() if x.startswith(";   Start:"))
+    src = src.replace(start, "\n".join([
+        f';   Start:      the disk {base}.d64: LOAD"*",8,1  then  RUN',
+        ";               (VICE: with true drive emulation, the 1541 runs the loader)",
+        f";   Disk:       the data starts at track {values['first_t']} sector "
+        f"{values['first_s']}; a changed player",
+        f";               onto the disk: c1541 {base}.d64 -delete anim8or "
+        f"-write {base}.prg anim8or"]))
+    files.player_asm.write_text(src, encoding="utf-8", newline="\n")
+    for name, path in (("fastload_c64.asm", files.loader_c64),
+                       ("fastload_drive.asm", files.loader_drive)):
+        path.write_text((RESOURCES / name).read_text(encoding="utf-8"), encoding="utf-8",
+                        newline="\n")
+    files.prg.write_bytes(player)
+    files.data_bin.write_bytes(data)
+    files.d64.write_bytes(img)
     return files
