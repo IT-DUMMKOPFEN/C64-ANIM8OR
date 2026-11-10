@@ -1,0 +1,154 @@
+test_acme_builds_the_same_prg (test_acx.AcxAcmeTest.test_acme_builds_the_same_prg) ... ok
+test_prebuilt_players_are_up_to_date (test_acx.AcxAcmeTest.test_prebuilt_players_are_up_to_date) ... ok
+test_all_modes_play_correctly (test_acx.AcxEmulatorTest.test_all_modes_play_correctly) ... ok
+test_question_yes_and_no (test_acx.AcxEmulatorTest.test_question_yes_and_no) ... ok
+test_export_files (test_acx.AcxPrgTest.test_export_files) ... ok
+test_layout_and_limits (test_acx.AcxPrgTest.test_layout_and_limits) ... ok
+test_colours_find_the_palette (test_acx.ColourTest.test_colours_find_the_palette) ... ok
+test_convert_and_fit_colour_gif (test_acx.ColourTest.test_convert_and_fit_colour_gif) ... ok
+test_flicker_filter (test_acx.ColourTest.test_flicker_filter) ... ok
+test_grey_levels (test_acx.ColourTest.test_grey_levels) ... ok
+test_petscii_picks_glyph_and_colours (test_acx.ColourTest.test_petscii_picks_glyph_and_colours) ... ok
+test_settings_rules (test_acx.ColourTest.test_settings_rules) ... ok
+test_bad_input (test_acx.CruncherFormatTest.test_bad_input) ... ok
+test_first_frame_does_not_use_the_previous_one (test_acx.CruncherFormatTest.test_first_frame_does_not_use_the_previous_one) ... ok
+test_gamma_and_bits (test_acx.CruncherFormatTest.test_gamma_and_bits) ... ok
+test_noise_and_long_holds (test_acx.CruncherFormatTest.test_noise_and_long_holds) ... ok
+test_roundtrip_all_modes (test_acx.CruncherFormatTest.test_roundtrip_all_modes) ... ok
+test_size_if_finished (test_acx.CruncherFormatTest.test_size_if_finished) ... ok
+test_smaller_than_the_nibble_packer (test_acx.CruncherFormatTest.test_smaller_than_the_nibble_packer) ... ok
+test_acme_builds_the_same_prg_for_every_fps (test_c64.AcmeTest.test_acme_builds_the_same_prg_for_every_fps) ... ok
+test_acme_builds_the_same_prg_for_every_fps_quarter (test_c64.AcmeTest.test_acme_builds_the_same_prg_for_every_fps_quarter) ... ok
+test_prebuilt_player_is_up_to_date (test_c64.AcmeTest.test_prebuilt_player_is_up_to_date) ... ok
+test_plays_frames_in_order_with_correct_timing (test_c64.EmulatorTest.test_plays_frames_in_order_with_correct_timing) ... ok
+test_quarter_blocks (test_c64.EmulatorTest.test_quarter_blocks) ... ok
+test_export_checks_data (test_c64.PrgTest.test_export_checks_data) ... ok
+test_export_files (test_c64.PrgTest.test_export_files) ... ok
+test_export_files_quarter (test_c64.PrgTest.test_export_files_quarter) ... ok
+test_layout (test_c64.PrgTest.test_layout) ... ok
+test_too_large (test_c64.PrgTest.test_too_large) ... ok
+test_fit_functions (test_core.FitTest.test_fit_functions) ... ok
+test_brightness_and_gamma_order (test_core.ImageTest.test_brightness_and_gamma_order) ... ok
+test_crop_box (test_core.ImageTest.test_crop_box) ... ok
+test_crop_removes_sides (test_core.ImageTest.test_crop_removes_sides) ... ok
+test_fine_points_are_finer (test_core.ImageTest.test_fine_points_are_finer) ... ok
+test_geometry (test_core.ImageTest.test_geometry) ... ok
+test_native_is_one_to_one (test_core.ImageTest.test_native_is_one_to_one) ... ok
+test_neutral_and_invert (test_core.ImageTest.test_neutral_and_invert) ... ok
+test_otsu (test_core.ImageTest.test_otsu) ... ok
+test_gif_timing_and_sampling (test_core.ImportTest.test_gif_timing_and_sampling) ... ok
+test_mp4_centre_crop (test_core.ImportTest.test_mp4_centre_crop) ... ok
+test_asm_lines (test_core.PackerTest.test_asm_lines) ... ok
+test_help_example_bytes (test_core.PackerTest.test_help_example_bytes)
+The 4-frame example in the help page must be exactly what the packer makes. ... ok
+test_long_hold_is_split (test_core.PackerTest.test_long_hold_is_split) ... ok
+test_roundtrip_random (test_core.PackerTest.test_roundtrip_random) ... ok
+test_row_tables (test_core.PackerTest.test_row_tables) ... ok
+test_size_if_finished_and_fit (test_core.PackerTest.test_size_if_finished_and_fit) ... ok
+test_convert_quarter (test_core.QuarterTest.test_convert_quarter) ... ok
+test_fit_quarter (test_core.QuarterTest.test_fit_quarter) ... ok
+test_help_example_row (test_core.QuarterTest.test_help_example_row)
+The row example in the help page. ... ok
+test_roundtrip (test_core.QuarterTest.test_roundtrip) ... ok
+test_row_tables (test_core.QuarterTest.test_row_tables) ... ok
+test_screen_codes (test_core.QuarterTest.test_screen_codes) ... ok
+test_symbols_and_points (test_core.QuarterTest.test_symbols_and_points) ... ok
+test_value_checks (test_core.QuarterTest.test_value_checks) ... ok
+test_acme_builds_the_same_prg (test_delta_huff.AcmeTest.test_acme_builds_the_same_prg) ... ok
+test_a_run_at_the_end_of_the_frame (test_delta_huff.FormatTest.test_a_run_at_the_end_of_the_frame) ... ok
+test_fills_and_last_frame (test_delta_huff.FormatTest.test_fills_and_last_frame) ... ok
+test_huffman_code (test_delta_huff.FormatTest.test_huffman_code) ... ok
+test_roundtrip_all_modes (test_delta_huff.FormatTest.test_roundtrip_all_modes) ... ok
+test_settings_and_sizes (test_delta_huff.FormatTest.test_settings_and_sizes) ... ok
+test_easyflash_with_sound (test_delta_huff.PlayerTest.test_easyflash_with_sound) ... ok
+test_program_players (test_delta_huff.PlayerTest.test_program_players) ... ok
+test_speed_check_knows_the_formats (test_delta_huff.PlayerTest.test_speed_check_knows_the_formats) ... ok
+test_bam_counts_the_used_blocks (test_disk.D64Test.test_bam_counts_the_used_blocks) ... ok
+test_files_read_back (test_disk.D64Test.test_files_read_back) ... ok
+test_full_disk (test_disk.D64Test.test_full_disk) ... ok
+test_geometry (test_disk.D64Test.test_geometry) ... ok
+test_export_all_kinds (test_disk.ExportTest.test_export_all_kinds) ... ok
+test_too_large (test_disk.ExportTest.test_too_large) ... ok
+test_disk_players_exist (test_disk.PlayerTest.test_disk_players_exist) ... ok
+test_no_disk_player_for_colour_or_huff (test_disk.PlayerTest.test_no_disk_player_for_colour_or_huff) ... ok
+test_patched_values (test_disk.PlayerTest.test_patched_values) ... ok
+test_limit_is_the_disk (test_disk.SettingsTest.test_limit_is_the_disk) ... ok
+test_rules (test_disk.SettingsTest.test_rules) ... ok
+test_same_as_without_disk_when_small (test_disk.SpeedTest.test_same_as_without_disk_when_small) ... ok
+test_the_loader_limits_the_rate (test_disk.SpeedTest.test_the_loader_limits_the_rate) ... ok
+test_the_prefill_covers_a_short_burst (test_disk.SpeedTest.test_the_prefill_covers_a_short_burst) ... ok
+test_acme_builds_the_same_crt (test_easyflash.CrtAcmeTest.test_acme_builds_the_same_crt) ... ok
+test_large_cartridge_in_parts (test_easyflash.CrtAcmeTest.test_large_cartridge_in_parts) ... ok
+test_boot_and_play_without_sound (test_easyflash.CrtEmulatorTest.test_boot_and_play_without_sound) ... ok
+test_nibble_packer_on_easyflash (test_easyflash.CrtEmulatorTest.test_nibble_packer_on_easyflash) ... ok
+test_petscii_with_sound (test_easyflash.CrtEmulatorTest.test_petscii_with_sound) ... ok
+test_picture_and_sound_stay_together (test_easyflash.CrtEmulatorTest.test_picture_and_sound_stay_together) ... ok
+test_project_with_video_sound (test_easyflash.CrtEmulatorTest.test_project_with_video_sound) ... ok
+test_sound_never_stutters_when_the_picture_is_too_slow (test_easyflash.CrtEmulatorTest.test_sound_never_stutters_when_the_picture_is_too_slow) ... ok
+test_sound_plays_every_sample_in_time (test_easyflash.CrtEmulatorTest.test_sound_plays_every_sample_in_time) ... ok
+test_full_cartridge (test_easyflash.CrtTest.test_full_cartridge) ... ok
+test_layout (test_easyflash.CrtTest.test_layout) ... ok
+test_4bit_and_pack (test_easyflash.LayoutTest.test_4bit_and_pack) ... ok
+test_sound_after_the_picture (test_easyflash.LayoutTest.test_sound_after_the_picture) ... ok
+test_speed_check (test_easyflash.LayoutTest.test_speed_check) ... ok
+test_shade_uses_the_one_colour_player (test_petscii.SettingsTest.test_shade_uses_the_one_colour_player) ... ok
+test_the_player_gets_the_border (test_petscii.SettingsTest.test_the_player_gets_the_border) ... ok
+test_dark_characters_on_light (test_petscii.ShadeTest.test_dark_characters_on_light) ... ok
+test_grey_levels_become_denser_characters (test_petscii.ShadeTest.test_grey_levels_become_denser_characters) ... ok
+test_stability_keeps_characters (test_petscii.ShadeTest.test_stability_keeps_characters) ... ok
+test_text_sets (test_petscii.ShadeTest.test_text_sets) ... ok
+test_compression_lifts_quiet_passages (test_sound.ProcessTest.test_compression_lifts_quiet_passages) ... ok
+test_gate_mutes_quiet_noise_in_pauses (test_sound.ProcessTest.test_gate_mutes_quiet_noise_in_pauses) ... ok
+test_highpass_and_noise_reduction (test_sound.ProcessTest.test_highpass_and_noise_reduction) ... ok
+test_preview (test_sound.ProcessTest.test_preview) ... ok
+test_silence_is_exactly_level_8 (test_sound.ProcessTest.test_silence_is_exactly_level_8) ... ok
+test_digi_fix_only_on_the_8580 (test_sound.SidModelTest.test_digi_fix_only_on_the_8580) ... ok
+test_fast_enough_stays (test_sync.SyncTest.test_fast_enough_stays) ... ok
+test_progress (test_sync.SyncTest.test_progress) ... ok
+test_too_slow_with_sound_gets_a_lower_frame_rate (test_sync.SyncTest.test_too_slow_with_sound_gets_a_lower_frame_rate) ... ok
+test_without_sound_nothing_changes (test_sync.SyncTest.test_without_sound_nothing_changes) ... ok
+test_only_changes_against_the_frame_before_last (test_turbo.FormatTest.test_only_changes_against_the_frame_before_last) ... ok
+test_roundtrip_all_modes (test_turbo.FormatTest.test_roundtrip_all_modes) ... ok
+test_settings (test_turbo.FormatTest.test_settings) ... ok
+test_easyflash_with_sound (test_turbo.PlayerTest.test_easyflash_with_sound) ... ok
+test_program_players_at_25_fps (test_turbo.PlayerTest.test_program_players_at_25_fps) ... ok
+test_cruncher_grey_and_colour (test_ui.UiTest.test_cruncher_grey_and_colour) ... This plugin does not support propagateSizeHints()
+This plugin does not support propagateSizeHints()
+This plugin does not support propagateSizeHints()
+ok
+test_d64_disk (test_ui.UiTest.test_d64_disk) ... This plugin does not support propagateSizeHints()
+ok
+test_easyflash_cartridge (test_ui.UiTest.test_easyflash_cartridge) ... This plugin does not support propagateSizeHints()
+ok
+test_empty_window_both_themes (test_ui.UiTest.test_empty_window_both_themes) ... This plugin does not support propagateSizeHints()
+ok
+test_gif_workflow (test_ui.UiTest.test_gif_workflow) ... This plugin does not support propagateSizeHints()
+ok
+test_help_and_info (test_ui.UiTest.test_help_and_info) ... This plugin does not support propagateSizeHints()
+This plugin does not support propagateSizeHints()
+This plugin does not support propagateSizeHints()
+This plugin does not support propagateSizeHints()
+ok
+test_memory_warning_and_fit (test_ui.UiTest.test_memory_warning_and_fit) ... This plugin does not support propagateSizeHints()
+This plugin does not support propagateSizeHints()
+ok
+test_mp4_preview_and_screenshots (test_ui.UiTest.test_mp4_preview_and_screenshots) ... This plugin does not support propagateSizeHints()
+This plugin does not support propagateSizeHints()
+ok
+test_petscii_and_flicker_filter (test_ui.UiTest.test_petscii_and_flicker_filter) ... This plugin does not support propagateSizeHints()
+This plugin does not support propagateSizeHints()
+ok
+test_progress_text (test_ui.UiTest.test_progress_text) ... This plugin does not support propagateSizeHints()
+ok
+test_quarter_blocks (test_ui.UiTest.test_quarter_blocks) ... This plugin does not support propagateSizeHints()
+This plugin does not support propagateSizeHints()
+ok
+test_sound_panel (test_ui.UiTest.test_sound_panel) ... This plugin does not support propagateSizeHints()
+ok
+test_turbo_packer (test_ui.UiTest.test_turbo_packer) ... This plugin does not support propagateSizeHints()
+ok
+
+----------------------------------------------------------------------
+Ran 125 tests in 185.164s
+
+OK
