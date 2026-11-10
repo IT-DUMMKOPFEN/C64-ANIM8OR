@@ -505,7 +505,7 @@ no memory. A frame is a sequence of tokens:</p>
 <tr><td>PREV&nbsp;L</td><td>copy L cells from the previous frame, same place (most of a video)</td></tr>
 <tr><td>MOVE&nbsp;d&nbsp;L</td><td>copy L cells from the previous frame, d cells away (motion, camera pans; d up to &plusmn;3 rows and columns)</td></tr>
 <tr><td>MATCH&nbsp;o&nbsp;L</td><td>copy L cells from this frame, o cells back (o&nbsp;=&nbsp;1: a run of equal cells, o&nbsp;=&nbsp;40: the row above)</td></tr>
-<tr><td>LIT&nbsp;n</td><td>n new cells: 1 bit each (black/white), 4 bits (quarter blocks, colour) or 3 bits (grey)</td></tr>
+<tr><td>LIT&nbsp;n</td><td>n new cells: 1 bit each (black/white), 4 bits (quarter blocks, colour), 3 bits (grey) or a byte (PETSCII characters)</td></tr>
 </table>
 <p>Everything is coded in bits. Numbers use the interlaced Elias gamma code
 (1&nbsp;=&nbsp;<code>1</code>, 2&nbsp;=&nbsp;<code>001</code>, 3&nbsp;=&nbsp;<code>011</code>,
@@ -534,6 +534,10 @@ exported player file explains it line by line).</p>
 levels</b> the brightness is stretched first so that the whole range is used.</td></tr>
 <tr><td>16 colours</td><td>every cell gets the C64 colour that is nearest to its
 average colour (the image settings are applied first).</td></tr>
+<tr><td>16-colour PETSCII</td><td>every cell gets one of the <b>256 characters</b> of the
+C64 (letters, lines, quarter and half blocks, curves &hellip;) and one of the 16 colours
+on a black background &ndash; the pair that is nearest to the 8&times;8 pixels of the
+picture. Much more detail than one colour per cell.</td></tr>
 </table>
 <p>Every character cell (8&times;8 pixels) has one colour, so the picture is
 40&nbsp;&times;&nbsp;25. Technically the player uses the <b>hires bitmap mode</b>
@@ -541,10 +545,41 @@ with an empty bitmap at $E000: there each cell shows the colour from its byte in
 the screen memory. Unlike colour RAM, the screen memory can be double-buffered,
 so colour animations play without flicker and tearing too. The data then has
 $0C00&ndash;$BFFF (about 45&nbsp;KB), the screens are at $C000 and $C400.</p>
+<h3><a name="petscii"></a>PETSCII</h3>
+<p>For every cell the app tries all 256 characters of the C64 character ROM with
+the colours that fit the cell best and keeps the character and colour whose
+pixels are nearest to the picture (the 320&nbsp;&times;&nbsp;200 picture is read
+again from the file for this, so the preview takes a moment). <b>PETSCII
+stability</b> (default 8&nbsp;%): a cell keeps last frame&rsquo;s character and colour if
+the new choice is at most that much better &ndash; a calmer picture, less data and
+less work for the C64. A frame is 1000 characters plus 1000 colours, so PETSCII
+needs about 2&ndash;3 times the memory of 16 colours and more C64 time: 5&ndash;8&nbsp;fps
+are realistic. The player uses the normal text mode (screens $0400 and $0C00);
+the colours are kept in a buffer behind each screen and copied to the colour RAM
+in the raster interrupt, at the moment the screens switch &ndash; only the cells
+that changed. The program starts with <code>SYS 5120</code>.</p>
+<p>The glyphs come from the C64 character ROM (upper case / graphics set).</p>
+<h3><a name="steady"></a>Flicker filter</h3>
+<p>Videos often make cells flicker between two values for a single frame
+(threshold noise, dithering, compression artefacts). The <b>flicker filter</b>
+lets a cell take a new value only if it stays for at least 2, 3 or 4 frames. Real
+changes keep their timing; only short flickers disappear. It works with every
+packer and colour mode. Measured with a 20&nbsp;s film at 10&nbsp;fps
+(2&nbsp;/&nbsp;3&nbsp;frames): black/white &minus;11&nbsp;/&nbsp;&minus;17&nbsp;%, grey
+&minus;18&nbsp;/&nbsp;&minus;30&nbsp;%, 16 colours &minus;23&nbsp;/&nbsp;&minus;36&nbsp;%, PETSCII
+&minus;31&nbsp;/&nbsp;&minus;47&nbsp;%. Thin, fast movements can lose detail.</p>
+<h3>Why not a third, even stronger packer?</h3>
+<p>We measured it: <code>xz</code> at its strongest setting cannot make the
+ACX data any smaller, and on the raw frame changes it comes out about the same
+or bigger than ACX for black/white. So there is very little left that a lossless
+packer could still find &ndash; and stronger methods (arithmetic coding, context
+models) cost far more 6502 time than a video frame allows. The large gains are in
+<i>what</i> is stored: the flicker filter and the PETSCII stability.</p>
 
 <!-- ================================================================== -->
 <h2><a name="again"></a>18. Loop forever or ask PLAY AGAIN?</h2>
-<p>The nibble players loop forever. With the ACX cruncher you can tick
+<p>The nibble players in a .prg loop forever. With the ACX cruncher, or on the
+EasyFlash cartridge with either packer, you can tick
 <b>At the end ask PLAY AGAIN? (Y/N)</b>: after the last frame the C64 shows the
 question. <b>Y</b> plays everything again, <b>N</b> resets the C64.</p>
 
@@ -556,12 +591,14 @@ export makes a cartridge image (<code>.crt</code>) with
 program. Plug it in (VICE: drag it into the window or <code>x64sc -cartcrt
 NAME.crt</code>; a real C64: write it to an EasyFlash with EasyProg, or use an
 Ultimate&nbsp;64/II+ or Kung&nbsp;Fu&nbsp;Flash) and the film starts at once.
-The cartridge needs the ACX cruncher; all colour modes work.</p>
+Both packers work on the cartridge (the nibble packer with black/white
+full or quarter blocks), the ACX cruncher with all colour modes including PETSCII.</p>
 <table>
 <tr><th>Bank</th><th>Content</th></tr>
 <tr><td>0, ROMH</td><td>start code: runs after reset (Ultimax mode), copies the player to $0801, switches to 16K mode</td></tr>
 <tr><td>0, ROML</td><td>the player (the same ACX player as in a .prg, with the EasyFlash read routine)</td></tr>
-<tr><td>1&ndash;63</td><td>the animation data, read directly from the cartridge at $8000&ndash;$BFFF; at $C000 the player switches to the next bank</td></tr>
+<tr><td>1&hellip;</td><td>the animation data, read directly from the cartridge at $8000&ndash;$BFFF; at $C000 the player switches to the next bank</td></tr>
+<tr><td>after the picture</td><td>the sound (if any), in banks of its own</td></tr>
 </table>
 <p>The export writes:</p>
 <table>
@@ -593,15 +630,20 @@ frequencies). Two samples are stored in one byte.</p>
 <tr><td>8&nbsp;kHz</td><td>4&nbsp;KB</td><td>4&nbsp;minutes</td></tr>
 </table>
 <p>(At most the first 10 minutes of a video are imported.)</p>
-<p><b>How it plays.</b> The data is then a sequence of records: frames, blocks
-of samples, START and END. The main loop puts the samples into an 8&nbsp;KB ring
-buffer ($2000&ndash;$3FFF); a CIA&nbsp;2 timer NMI plays one sample per period.
-Picture and sound run on the same C64 clock, so they stay together for any
-length (measured: less than one video frame apart). If a frame is not ready in
-time it is shown as soon as it is ready and the next frames catch up.</p>
-<p><b>Frame rate with sound.</b> The sound takes C64 time (8&nbsp;kHz: about half).
-The app warns from 13&nbsp;fps; with grey, colour or quarter blocks from
-11&nbsp;fps at 6&nbsp;kHz and from 9&nbsp;fps at 8&nbsp;kHz.</p>
+<p><b>How it plays.</b> The sound lies in its own banks after the picture. A
+CIA&nbsp;2 timer NMI reads every byte <b>directly from the cartridge</b>, plays its
+two samples one period apart and switches the bank itself when needed (it puts
+back the bank of the picture decoder before it returns). So the sound never
+waits for the picture: even if a frame is too heavy, not a single sample is late.
+Picture and sound run on the same C64 clock and both start when the first frame
+is ready, so they stay together for any length. If a frame is not ready in time
+it is shown as soon as it is ready and the next frames catch up.</p>
+<p><b>Speed check.</b> With the ACX cruncher the app simulates the C64 for every
+frame (decrunch time, bad lines, the raster interrupt and the sound NMI, about
+70 cycles per sample) and shows under the frame rate whether the C64 keeps up
+(&ldquo;&#10004; C64 speed: keeps up&rdquo;) or which frames would come late. Then
+lower the frame rate or the sound rate, use the flicker filter or (PETSCII) a
+higher stability.</p>
 
 <p class="muted">{{APP}} {{VERSION}} &middot; {{STATUS}} tool &middot; idea and packer by {{AUTHOR}} &middot; MIT License</p>
 </body></html>

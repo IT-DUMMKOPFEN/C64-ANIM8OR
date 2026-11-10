@@ -1,0 +1,10 @@
+anim8or/resources/petscii_glyphs.bin
+
+The 256 character shapes (2048 bytes) of the Commodore 64 character ROM,
+upper case / graphics set (chargen 901225-01). The app uses them to choose
+the PETSCII character that is nearest to the picture; they are not part of
+the exported C64 programs (the C64 uses its own character ROM).
+
+The C64 ROMs are copyrighted by Commodore (rights today held by others).
+If you redistribute C64-ANIM8OR and must avoid them, replace this file with
+your own 8x8 shapes of the same character codes.

@@ -24,13 +24,18 @@ motion): the data is usually 35–65 % of the nibble packer's size, and it makes
 - **Quality:** full blocks (40 × 25, data format v3) or quarter blocks
   (80 × 50, data format v4; sharper, about 2.5–4.5× the memory)
 - **Packer:** the ANIM8OR nibble packer or the **ACX cruncher** (much smaller)
-- **Colours** (ACX cruncher): black/white, **grey** (black, 3 greys, white) or
-  **16 colours** – one colour per character cell, flicker-free via bitmap mode
+- **Colours** (ACX cruncher): black/white, **grey** (black, 3 greys, white),
+  **16 colours** – one colour per character cell, flicker-free via bitmap mode –
+  or **16-colour PETSCII**: all 256 C64 characters × 16 colours per cell
+- **Flicker filter**: a cell only changes if the new value lasts 2–4 frames
+  (all packers; typically 10–45 % less data)
 - **End of the film** (ACX cruncher): loop forever or ask *PLAY AGAIN? (Y/N)*
 - **EasyFlash cartridge** (`.crt`, 1 MB for the animation): plays at power-on,
-  with ACME source and data as separate files
+  with ACME source and data as separate files; nibble packer or ACX cruncher
 - **Sound** on the cartridge: the video's sound as 4-bit samples (4, 6 or
-  8 kHz) through the SID volume, in step with the picture
+  8 kHz) through the SID volume, played by an NMI straight from the cartridge –
+  never stutters, in step with the picture
+- **Speed check** (ACX): simulates the C64 and tells whether it keeps up
 - **3–25 frames per second** (a warning appears from 12 fps, 10 fps with
   quarter blocks), start/end range
 - **Side-by-side preview** of source and C64 result at the chosen frame rate

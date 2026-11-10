@@ -42,7 +42,8 @@ QUALITY_HINT = {
                "on the C64.",
 }
 PANE_TITLE = {"full": "C64 RESULT  ·  40 × 25", "quarter": "C64 RESULT  ·  80 × 50 QUARTER BLOCKS",
-              "grey": "C64 RESULT  ·  40 × 25  ·  5 GREYS", "colour": "C64 RESULT  ·  40 × 25  ·  16 COLOURS"}
+              "grey": "C64 RESULT  ·  40 × 25  ·  5 GREYS", "colour": "C64 RESULT  ·  40 × 25  ·  16 COLOURS",
+              "petscii": "C64 RESULT  ·  PETSCII  ·  256 CHARACTERS  ·  16 COLOURS"}
 PACKER_TEXT = {
     "nibble": "ANIM8OR nibble packer",
     "acx": "ACX cruncher  (much smaller)",
@@ -61,6 +62,7 @@ COLOURS_TEXT = {
     "bw": "Black / white",
     "grey": "Grey  ·  black, 3 greys, white",
     "colour": "16 colours",
+    "petscii": "16-colour PETSCII  ·  all characters",
 }
 
 
@@ -119,6 +121,12 @@ class MainWindow(QMainWindow):
         saved = self.settings_store.value("colours")
         if saved in project.COLOUR_MODES:
             self.set_colours(saved)
+        try:
+            saved_steady = int(self.settings_store.value("steady", 1))
+        except (TypeError, ValueError):
+            saved_steady = 1
+        if saved_steady in project.STEADY:
+            self.steady_combo.setCurrentIndex(project.STEADY.index(saved_steady))
         self.ask_cb.setChecked(str(self.settings_store.value("ask_again", "false")).lower()
                                in ("true", "1"))
         self._update_mode_widgets()
@@ -287,13 +295,35 @@ class MainWindow(QMainWindow):
         self.colours_combo.setToolTip("Grey and 16 colours need the ACX cruncher. Every "
                                       "character cell (8 × 8 pixels) gets one colour.")
         self.colours_combo.currentIndexChanged.connect(self._colours_changed)
+        self.stability_spin = QSpinBox()
+        self.stability_spin.setRange(0, 40)
+        self.stability_spin.setValue(8)
+        self.stability_spin.setSuffix(" %")
+        self.stability_spin.setPrefix("PETSCII stability ")
+        self.stability_spin.setToolTip(
+            "PETSCII only: a character cell keeps last frame's character and colour if "
+            "the new choice is at most this much better. Higher = calmer picture, "
+            "smaller data and a faster C64; 0 = always the best character.")
+        self.stability_spin.valueChanged.connect(lambda *_: self._changed())
+        self.steady_combo = QComboBox()
+        self.steady_combo.addItem("Flicker filter: off", 1)
+        for n in project.STEADY[1:]:
+            self.steady_combo.addItem(f"Flicker filter: a change must last {n} frames", n)
+        self.steady_combo.setToolTip(
+            "Drops short flickers (threshold noise, dithering): a cell only takes a new "
+            "value that stays for at least this many frames. Works with every packer "
+            "and colour mode; often 15-40 % smaller data and a calmer picture. "
+            "Fast, thin movements can lose detail.")
+        self.steady_combo.currentIndexChanged.connect(self._steady_changed)
         self.ask_cb = QCheckBox("At the end ask PLAY AGAIN? (Y/N)")
-        self.ask_cb.setToolTip("ACX cruncher only. Off: the animation loops forever. "
+        self.ask_cb.setToolTip("ACX cruncher or EasyFlash. Off: the animation loops forever. "
                                "On: after the last frame the C64 asks; N resets the C64.")
         self.ask_cb.toggled.connect(lambda on: self.settings_store.setValue("ask_again", on))
         v.addWidget(self.packer_combo)
         v.addWidget(self.packer_hint)
         v.addWidget(self.colours_combo)
+        v.addWidget(self.stability_spin)
+        v.addWidget(self.steady_combo)
         v.addWidget(self.ask_cb)
         pl.addWidget(g)
 
@@ -535,7 +565,7 @@ class MainWindow(QMainWindow):
 
     def _set_clip_loaded(self, loaded: bool) -> None:
         for w in (self.play_btn, self.frame_slider, self.quality_combo, self.fps_spin,
-                  self.packer_combo, self.colours_combo, self.target_combo,
+                  self.packer_combo, self.colours_combo, self.target_combo, self.steady_combo,
                   self.start_spin, self.end_spin,
                   self.whole_btn, self.reset_btn, self.fit_btn, self.invert_cb, self.auto_cb,
                   *self.image_sliders):
@@ -556,7 +586,9 @@ class MainWindow(QMainWindow):
         return project.Settings(fps=self.fps_spin.value(), start=self.start_spin.value(),
                                 end=self.end_spin.value(), adj=adj, quality=self.quality(),
                                 packer=self.packer(), colours=self.colours(),
-                                target=self.target(), sound=self.sound())
+                                target=self.target(), sound=self.sound(),
+                                stability=float(self.stability_spin.value()),
+                                steady=int(self.steady_combo.currentData() or 1))
 
     def quality(self) -> str:
         return self.quality_combo.currentData() or project.DEFAULT_QUALITY
@@ -592,7 +624,8 @@ class MainWindow(QMainWindow):
 
     def end_mode(self) -> int:
         """1 = ask PLAY AGAIN? (Y/N) at the end (ACX players only)."""
-        return 1 if self.ask_cb.isChecked() and self.packer() == "acx" else 0
+        ok = self.packer() == "acx" or self.target() == "easyflash"
+        return 1 if self.ask_cb.isChecked() and ok else 0
 
     def _mode_key(self) -> str:
         """full, quarter, grey or colour - used for titles and frame-rate warnings."""
@@ -603,9 +636,6 @@ class MainWindow(QMainWindow):
         and full blocks; the question at the end needs the cruncher."""
         acx = self.packer() == "acx"
         ef = self.target() == "easyflash"
-        pitem = self.packer_combo.model().item(project.PACKERS.index("nibble"))
-        if pitem is not None:
-            pitem.setEnabled(not ef)
         has_audio = bool(self.clip is not None and getattr(self.clip, "has_audio", False))
         self.sound_combo.setEnabled(ef and has_audio)
         if not ef:
@@ -627,13 +657,15 @@ class MainWindow(QMainWindow):
         if qitem is not None:
             qitem.setEnabled(self.colours() == "bw")
         loaded = self.clip is not None
-        self.ask_cb.setEnabled(acx)
+        self.ask_cb.setEnabled(acx or ef)
+        self.stability_spin.setVisible(self.colours() == "petscii")
         self.packer_hint.setText(PACKER_HINT[self.packer()])
         bw = self.colours() == "bw"
         self.auto_cb.setText("Automatic threshold" if bw else
                              "Automatic levels" if self.colours() == "grey" else
                              "Automatic (not used for colour)")
-        self.auto_cb.setEnabled(loaded and self.colours() != "colour")
+        self.auto_cb.setEnabled(loaded and self.colours() == "bw" or
+                                loaded and self.colours() == "grey")
         self.s_threshold.setEnabled(loaded and bw and not self.auto_cb.isChecked())
         self.c64_pane.title.setText(PANE_TITLE[self._mode_key()])
         self.export_btn.setText("Export ASM + CRT…" if ef else "Export ASM + PRG…")
@@ -698,8 +730,6 @@ class MainWindow(QMainWindow):
         t = self.target()
         self.settings_store.setValue("target", t)
         if t == "easyflash":
-            if self.packer() != "acx":
-                self._updating_combo(lambda: self.set_packer("acx"))
             self.ask_cb.setChecked(True)            # a cartridge asks at the end
         self._update_mode_widgets()
         self._fps_warning()
@@ -723,6 +753,10 @@ class MainWindow(QMainWindow):
         self._fps_warning()
         self._changed()
 
+    def _steady_changed(self, *_args) -> None:
+        self.settings_store.setValue("steady", int(self.steady_combo.currentData() or 1))
+        self._changed()
+
     def _updating_combo(self, fn) -> None:
         old = self._updating
         self._updating = True
@@ -731,7 +765,23 @@ class MainWindow(QMainWindow):
         finally:
             self._updating = old
 
+    def _speed_warning(self) -> bool:
+        """ACX: show the result of the speed simulation. Returns True if shown."""
+        r = self.result
+        if r is None or r.settings.packer != "acx" or not hasattr(r.stats, "frame_info"):
+            return False
+        from ..core import speed
+        rep = speed.check(r.stats.frame_info, r.settings.crunch_mode, r.settings.fps,
+                          r.settings.period if r.sound else None)
+        self.fps_warning.setText(rep.text())
+        self.fps_warning.setObjectName("muted" if rep.ok else "warning")
+        self._restyle(self.fps_warning)
+        self.fps_warning.setVisible(True)
+        return True
+
     def _fps_warning(self) -> None:
+        if self.packer() == "acx" and self._speed_warning():
+            return
         q = self._mode_key()
         limit = project.fps_warn(self.packer(), q, self.sound())
         what = {"quarter": "with quarter blocks ", "grey": "in grey ",
@@ -805,6 +855,7 @@ class MainWindow(QMainWindow):
         if result.settings.adj.auto_threshold and result.settings.colours == "bw":
             self.s_threshold.set_value_text(f"auto: {result.threshold}")
         self._show_result_state()
+        self._fps_warning()
         self.show_frame()
 
     def _show_result_state(self, problem: str = "") -> None:
@@ -830,7 +881,7 @@ class MainWindow(QMainWindow):
         else:
             self._set_mem_state("ok", "✔ Fits into the C64")
         q = {"bw": "black/white", "quarter": "quarter blocks", "grey": "grey",
-             "colour": "16 colours"}[r.settings.crunch_mode]
+             "colour": "16 colours", "petscii": "PETSCII"}[r.settings.crunch_mode]
         pk = "ACX" if r.settings.packer == "acx" else "nibble"
         if r.settings.target == "easyflash":
             pk += "  ·  EasyFlash"
@@ -959,7 +1010,8 @@ class MainWindow(QMainWindow):
         else:
             self.c64_pane.view.set_image(rgb_to_qimage(symbols_to_rgb(r.bits[i], cm)),
                                          smooth=False)
-            extra = "5 grey levels" if cm == "grey" else "16 C64 colours"
+            extra = {"grey": "5 grey levels", "colour": "16 C64 colours",
+                     "petscii": "PETSCII characters"}[cm]
         fps = r.settings.fps
         t = i / fps
         self.c64_pane.info.setText(f"Frame {i + 1:,} / {r.frames:,}  ·  {extra}")
@@ -996,15 +1048,12 @@ class MainWindow(QMainWindow):
             acx = r.settings.packer == "acx"
             title = self.clip.name if self.clip else base
             if r.settings.target == "easyflash":
-                sound = None
-                period = None
-                if r.sound_bytes:
-                    period = r.settings.period
-                    sound = project.sound_for(self.clip, r.settings, r.frames)
+                sound = r.sound
+                period = r.settings.period if r.sound else None
                 files = exporter.export_easyflash(
                     r.data, r.bits, r.settings.fps, folder, base, title=title,
                     crunch_mode=r.settings.crunch_mode, quarter=r.quarter, period=period,
-                    sound=sound, end_mode=self.end_mode())
+                    sound=sound, end_mode=self.end_mode(), nibble=not acx)
             else:
                 files = exporter.export(r.data, r.bits, r.settings.fps, folder, base,
                                         title=title, quarter=r.quarter,

@@ -24,7 +24,7 @@ FPS_WARN = {"full": 12, "quarter": 10}
 
 # The same for the ACX cruncher (its decruncher has more to do per cell in the
 # 4-bit modes; measured with fast-moving videos on the emulated C64).
-FPS_WARN_ACX = {"full": 16, "quarter": 13, "grey": 13, "colour": 13}
+FPS_WARN_ACX = {"full": 16, "quarter": 13, "grey": 13, "colour": 13, "petscii": 10}
 
 
 def fps_warn(packer_name: str, mode_key: str, sound: str = "off") -> int:
@@ -43,7 +43,7 @@ DEFAULT_PACKER = "nibble"
 # Colours: "bw" = black and white, "grey" = black, 3 greys, white,
 #          "colour" = the 16 C64 colours. Grey and colour need the cruncher and
 #          full blocks (one colour per character cell).
-COLOUR_MODES = ("bw", "grey", "colour")
+COLOUR_MODES = ("bw", "grey", "colour", "petscii")
 DEFAULT_COLOURS = "bw"
 
 
@@ -60,12 +60,51 @@ FPS_WARN_SOUND = {"4k": {"full": 13, "other": 13}, "6k": {"full": 13, "other": 1
                   "8k": {"full": 13, "other": 9}}
 
 
+STEADY = (1, 2, 3, 4)          # flicker filter: frames a new cell value must last
+
+
+def steady_cells(frames: np.ndarray, n: int, paired: bool = False) -> np.ndarray:
+    """Flicker filter. A cell takes a new value only if that value stays for
+    n frames in a row; short flickers (threshold noise, dithering) are dropped.
+    frames: (k, ...) symbols. paired: PETSCII (k, 2, 25, 40) - character and
+    colour of a cell count as one value."""
+    if n <= 1 or len(frames) < 2:
+        return frames
+    f = frames.astype(np.int32)
+    if paired:
+        f = f[:, 0] * 16 + f[:, 1]
+    k = len(f)
+    ok = np.ones(f.shape, bool)
+    for j in range(1, n):                       # the value holds for n frames
+        same = np.zeros(f.shape, bool)
+        same[:k - j] = f[j:] == f[:k - j]
+        same[k - j:] = True                     # (the film ends: keep it)
+        ok &= same
+    out = np.empty_like(f)
+    cur = f[0].copy()
+    out[0] = cur
+    for i in range(1, k):
+        ch = (f[i] != cur) & ok[i]
+        cur[ch] = f[i][ch]
+        out[i] = cur
+    if paired:
+        res = np.empty_like(frames)
+        res[:, 0] = out // 16
+        res[:, 1] = out % 16
+        return res
+    return out.astype(frames.dtype)
+
+
 @dataclass
 class Settings:
     fps: int = DEFAULT_FPS
     start: float = 0.0                    # seconds
     end: float = 0.0                      # seconds (0 = until the end of the clip)
     adj: Adjustments = field(default_factory=Adjustments)
+    stability: float = 8.0                # PETSCII: keep the last character if it is
+                                          # nearly as good (percent)
+    steady: int = 1                       # flicker filter: a cell takes a new value only
+                                          # if it lasts this many frames (1 = off)
     quality: str = DEFAULT_QUALITY        # "full" or "quarter"
     packer: str = DEFAULT_PACKER          # "nibble" or "acx"
     colours: str = DEFAULT_COLOURS        # "bw", "grey" or "colour"
@@ -79,10 +118,10 @@ class Settings:
             raise ValueError("bad settings")
         if self.colours != "bw" and (self.packer != "acx" or self.quality != "full"):
             raise ValueError("grey and colour need the cruncher and full blocks")
-        if self.target == "easyflash" and self.packer != "acx":
-            raise ValueError("the EasyFlash cartridge needs the ACX cruncher")
         if self.sound != "off" and self.target != "easyflash":
             raise ValueError("sound only on the EasyFlash cartridge")
+        if self.steady not in STEADY:
+            raise ValueError("bad flicker filter")
 
     @property
     def period(self) -> int | None:
@@ -103,7 +142,7 @@ class Settings:
     @property
     def bitmap(self) -> bool:
         """True when the player shows the picture in bitmap mode (grey, colour)."""
-        return self.colours != "bw"
+        return self.colours in ("grey", "colour")
 
     def copy(self) -> "Settings":
         return replace(self, adj=replace(self.adj))
@@ -118,8 +157,12 @@ class Result:
     threshold: int               # threshold actually used (black/white only)
     data: bytes                  # packed data (nibble format v3 / v4, or ACX)
     stats: object                # packer.PackStats or cruncher.CrunchStats
-    sound_bytes: int = 0         # EasyFlash: bytes of samples in the data
+    sound: bytes | None = None   # EasyFlash: the packed 4-bit samples
     sound_note: str = ""         # why there is no sound (e.g. the file has none)
+
+    @property
+    def sound_bytes(self) -> int:
+        return len(self.sound) if self.sound else 0
 
     @property
     def quarter(self) -> bool:
@@ -131,6 +174,9 @@ class Result:
 
     @property
     def size(self) -> int:
+        """Bytes in the C64 memory / on the cartridge (picture + sound)."""
+        if self.settings.target == "easyflash" and self.sound:
+            return easyflash.total_size(len(self.data), len(self.sound))
         return len(self.data)
 
     @property
@@ -170,6 +216,13 @@ def effective_range(clip: SourceClip, s: Settings) -> tuple[float, float]:
 
 
 def frames_bits(clip: SourceClip, s: Settings) -> tuple[np.ndarray, np.ndarray, int]:
+    idx, bits, threshold = _frames_bits(clip, s)
+    if s.steady > 1 and len(bits) > 1:
+        bits = steady_cells(bits, s.steady, paired=s.colours == "petscii")
+    return idx, bits, threshold
+
+
+def _frames_bits(clip: SourceClip, s: Settings) -> tuple[np.ndarray, np.ndarray, int]:
     """(indices, bits, threshold) for the settings.
 
     bits: (n, 25, 40) for the full-block quality, (n, 50, 80) for quarter blocks;
@@ -182,6 +235,8 @@ def frames_bits(clip: SourceClip, s: Settings) -> tuple[np.ndarray, np.ndarray, 
         return idx, np.zeros((0,) + source.shape[1:3], np.uint8), s.adj.threshold
     used = np.unique(idx)
     pos = np.searchsorted(used, idx)
+    if s.colours == "petscii":
+        return idx, petscii_frames(clip, s, used)[pos], 0
     if s.colours == "colour":
         return idx, to_colour_symbols(source[used], s.adj)[pos], 0
     if s.colours == "grey":
@@ -199,8 +254,40 @@ def frames_bits(clip: SourceClip, s: Settings) -> tuple[np.ndarray, np.ndarray, 
     return idx, bits, threshold
 
 
+_petscii_cache: dict = {}
+
+
+def petscii_frames(clip: SourceClip, s: Settings, used: np.ndarray) -> np.ndarray:
+    """(len(used), 2, 25, 40): characters and colours of the kept frames `used`
+    (sorted). The file is read again at 320 x 200 (slow - the result is kept)."""
+    from . import petscii, video
+    from .imageproc import apply_colour
+    key = (clip.path, tuple(int(i) for i in used), tuple(sorted(s.adj.to_dict().items())),
+           s.stability)
+    if key in _petscii_cache:
+        return _petscii_cache[key]
+    out = np.zeros((len(used), 2, 25, 40), np.uint8)
+    pos = {int(u): k for k, u in enumerate(used)}
+    prev = None
+    for i, img in video.full_frames(clip, used):
+        x = apply_colour(img, s.adj)
+        if s.adj.invert:
+            x = 255.0 - x
+        ch, co = petscii.convert_frame(x, prev, s.stability)
+        prev = (ch, co)
+        out[pos[i], 0] = ch
+        out[pos[i], 1] = co
+    if len(_petscii_cache) > 3:
+        _petscii_cache.clear()
+    _petscii_cache[key] = out
+    return out
+
+
 def cells_of(bits: np.ndarray, quarter: bool) -> np.ndarray:
-    """The values the packer stores: the bits themselves, or quarter-block symbols."""
+    """The values the packer stores: the bits themselves, quarter-block symbols, or
+    for PETSCII (n, 2, 25, 40) the 2000 cells (characters, then colours)."""
+    if bits.ndim == 4:
+        return bits.reshape(len(bits), -1)
     return quarter_symbols(bits) if quarter else bits
 
 
@@ -255,23 +342,16 @@ def convert(clip: SourceClip, s: Settings) -> Result:
                 note = str(e)
         else:
             note = "The file has no sound."
-    if snd is not None:
-        cells = list(cells_of(bits, s.quarter).reshape(len(bits), -1))
-        st = easyflash.sound_stream(cells, s.crunch_mode, s.fps, snd, s.period)
-        stats = cruncher.CrunchStats(frames=st.frames)
-        return Result(settings=s.copy(), indices=idx, bits=bits, threshold=threshold,
-                      data=st.data, stats=stats, sound_bytes=st.audio_bytes)
     data, stats = pack_frames(s, bits)
     return Result(settings=s.copy(), indices=idx, bits=bits, threshold=threshold,
-                  data=data, stats=stats, sound_note=note)
+                  data=data, stats=stats, sound=snd, sound_note=note)
 
 
 def _sound_bytes_per_frame(clip: SourceClip, s: Settings) -> float:
-    """Estimated stream bytes of sound per animation frame (EasyFlash with sound)."""
+    """Sound bytes per animation frame (EasyFlash with sound)."""
     if s.target != "easyflash" or s.sound == "off" or not getattr(clip, "has_audio", False):
         return 0.0
-    spt = audio.tick_cycles(s.fps) / s.period            # samples per tick
-    return spt / 2 * (1 + 2 / 256) + 2                    # + record bytes and frame tag
+    return audio.tick_cycles(s.fps) / s.period / 2
 
 
 def fit_by_shortening(clip: SourceClip, s: Settings, limit: int | None = None) -> Settings | None:
@@ -283,7 +363,7 @@ def fit_by_shortening(clip: SourceClip, s: Settings, limit: int | None = None) -
     n = 0
     for f in bits:
         p.add_frame(_frame_for(p, s, f))
-        if p.size_if_finished() + extra * (n + 1) > limit:
+        if p.size_if_finished() + extra * (n + 1) + (easyflash.BANK_SIZE if extra else 0) > limit:
             break
         n += 1
     while n > 0:                     # check the real size (sound streams) and step back
@@ -313,7 +393,7 @@ def fit_by_lower_fps(clip: SourceClip, s: Settings, limit: int | None = None) ->
         fits = True
         for k, f in enumerate(bits):
             p.add_frame(_frame_for(p, s, f))
-            if p.size_if_finished() + extra * (k + 1) > limit:
+            if p.size_if_finished() + extra * (k + 1) + (easyflash.BANK_SIZE if extra else 0) > limit:
                 fits = False
                 break
         if fits and (extra == 0 or convert(clip, trial).size <= limit):

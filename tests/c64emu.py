@@ -11,6 +11,32 @@ from dataclasses import dataclass, field
 from py65.devices.mpu6502 import MPU
 
 CYCLES_PER_FRAME = 19656
+RASTER_IRQ_OFFSET = 251 * 63          # the players' IRQ line within a video frame
+# Bad lines: the VIC-II stops the CPU for about 40 cycles on every 8th line of
+# the 25 text rows (lines $33, $3b, ... with YSCROLL = 3).
+BADLINES = [(0x33 + 8 * i) * 63 for i in range(25)]
+BADLINE_STEAL = 40
+INTERRUPT_CYCLES = 7
+
+
+class VicTiming:
+    """Adds the cycles the VIC-II steals on bad lines to the CPU's cycle count."""
+
+    def __init__(self, m):
+        self.m = m
+        self.frame = 0
+        self.i = 0
+        self.next = BADLINES[0]
+
+    def step(self):
+        m = self.m
+        while m.processorCycles >= self.next:
+            m.processorCycles += BADLINE_STEAL
+            self.i += 1
+            if self.i == len(BADLINES):
+                self.i = 0
+                self.frame += 1
+            self.next = self.frame * CYCLES_PER_FRAME + BADLINES[self.i]
 KERNAL_IRQ_EXIT = 0xEA81
 SCREEN_A, SCREEN_B = 0x0400, 0x0C00
 
@@ -32,7 +58,7 @@ def run(prg: bytes, irqs: int) -> RunResult:
     load = prg[0] | prg[1] << 8
     mem[load:load + len(prg) - 2] = list(prg[2:])
     mem[KERNAL_IRQ_EXIT:KERNAL_IRQ_EXIT + 6] = [0x68, 0xA8, 0x68, 0xAA, 0x68, 0x40]  # PLA TAY PLA TAX PLA RTI
-    m.pc = 0x080D
+    m.pc = sys_address(prg)
     m.sp = 0xFF
 
     def visible() -> list:
@@ -87,8 +113,16 @@ def run(prg: bytes, irqs: int) -> RunResult:
 D018_SCREENS = {0x14: 0x0400, 0x34: 0x0C00, 0x08: 0xC000, 0x18: 0xC400}
 
 
+def sys_address(prg: bytes) -> int:
+    """The address in the BASIC line 'nnnn SYS xxxx' at the start of a .prg."""
+    body = prg[2 + 5:2 + 12]
+    digits = bytes(b for b in body if 0x30 <= b <= 0x39)
+    return int(digits.decode())
+
+
 @dataclass
 class AcxRun:
+    colours: list = field(default_factory=list)       # colour RAM after every switch
     irqs: int = 0
     switches: list = field(default_factory=list)      # IRQ number of every screen switch
     shown: list = field(default_factory=list)         # visible screen after every switch
@@ -146,7 +180,8 @@ def run_acx(prg: bytes, irqs: int, key: str | None = None) -> AcxRun:
     load = prg[0] | prg[1] << 8
     for i, b in enumerate(prg[2:]):
         mem[load + i] = b
-    m.pc = 0x080D
+    m.pc = sys_address(prg)
+    start_pc = m.pc
     m.sp = 0xFF
     raw = mem._subject                              # direct access, no callbacks
 
@@ -159,16 +194,18 @@ def run_acx(prg: bytes, irqs: int, key: str | None = None) -> AcxRun:
         m.sp = (m.sp - 1) & 0xFF
 
     res = AcxRun()
-    next_irq = CYCLES_PER_FRAME
+    next_irq = RASTER_IRQ_OFFSET
+    vic = VicTiming(m)
     check_at = next_irq - CYCLES_PER_FRAME // 2
     last_visible = None
     q_addr = 0x0400 + 12 * 40 + 11
     while res.irqs < irqs:
         m.step()
+        vic.step()
         if m.pc == 0xFC00:
             res.reset = True
             break
-        if m.pc == 0x080D and res.question_at >= 0:
+        if m.pc == start_pc and res.question_at >= 0:
             res.restarted = True
             break
         if last_visible is not None and m.processorCycles >= check_at:
@@ -196,13 +233,16 @@ def run_acx(prg: bytes, irqs: int, key: str | None = None) -> AcxRun:
             push(m.x)
             push(m.y)
             m.pc = raw[0x314] | raw[0x315] << 8
+            m.processorCycles += INTERRUPT_CYCLES
             before = raw[0xD018]
             while m.pc != KERNAL_IRQ_EXIT:
                 m.step()
+                vic.step()
             last_visible = visible()
             if raw[0xD018] != before:
                 res.switches.append(res.irqs)
                 res.shown.append(last_visible)
+                res.colours.append(bytes(v & 15 for v in raw[0xD800:0xD800 + 1000]))
     res.d011 = raw[0xD011]
     res.dd00 = raw[0xDD00]
     return res
@@ -218,6 +258,7 @@ class EfRun:
     switches: list = field(default_factory=list)      # (cycle, IRQ number)
     shown: list = field(default_factory=list)
     d418: list = field(default_factory=list)          # (cycle, value) of every write
+    colours: list = field(default_factory=list)       # colour RAM at every switch
     nmis: int = 0
     question_at: int = -1
     question_text: bytes = b""
@@ -343,25 +384,31 @@ def run_ef(crt: bytes, irqs: int, key: str | None = None, max_cycles: int | None
         push(m.p & ~0x10)
         m.p |= 0x04
         m.pc = hi(vector_lo) | hi(vector_hi) << 8
+        m.processorCycles += INTERRUPT_CYCLES
 
     def visible():
         base = D018_SCREENS.get(raw[0xD018])
         return bytes(raw[base:base + 1000]) if base is not None else b""
 
-    next_irq = CYCLES_PER_FRAME
+    next_irq = RASTER_IRQ_OFFSET
+    vic = VicTiming(m)
     q_addr = 0x0400 + 12 * 40 + 11
     in_irq = False
     irq_pending = False
     before = 0
+    start_pc = None
     while res.irqs < irqs:
         if max_cycles and m.processorCycles > max_cycles:
             break
         m.step()
+        vic.step()
         if m.pc == 0xFC00:
             res.reset = True
             res.cart_off = st["mode"] == 4
             break
-        if m.pc == 0x080D and res.question_at >= 0:
+        if start_pc is None and 0x0800 <= m.pc < 0x8000:
+            start_pc = m.pc                         # the boot code jumps to "start"
+        if m.pc == start_pc and res.question_at >= 0:
             res.restarted = True
             break
         # the sample timer
@@ -376,6 +423,7 @@ def run_ef(crt: bytes, irqs: int, key: str | None = None, max_cycles: int | None
             if raw[0xD018] != before:
                 res.switches.append((m.processorCycles, res.irqs))
                 res.shown.append(visible())
+                res.colours.append(bytes(v & 15 for v in raw[0xD800:0xD800 + 1000]))
         if res.question_at < 0 and raw[0xD01A] == 0 and raw[q_addr] == 0x10 \
                 and raw[0xD018] == 0x14 and res.switches:
             res.question_at = m.processorCycles
@@ -400,6 +448,31 @@ def run_ef(crt: bytes, irqs: int, key: str | None = None, max_cycles: int | None
                 push(m.x)
                 push(m.y)
                 m.pc = raw[0x314] | raw[0x315] << 8
+                m.processorCycles += INTERRUPT_CYCLES
                 before = raw[0xD018]
                 in_irq = True
     return res
+
+
+def decode_cycles(prg: bytes, frames: int, mainloop: int, ready: int, shown: int) -> list[int]:
+    """CPU cycles the ACX player needs to decrunch each frame (no interrupts,
+    no bad lines): the time from leaving the main loop's wait to coming back.
+    mainloop / ready / shown: addresses from ACME's symbol list."""
+    m = MPU()
+    mem = m.memory
+    load = prg[0] | prg[1] << 8
+    mem[load:load + len(prg) - 2] = list(prg[2:])
+    mem[KERNAL_IRQ_EXIT:KERNAL_IRQ_EXIT + 6] = [0x68, 0xA8, 0x68, 0xAA, 0x68, 0x40]
+    m.pc = sys_address(prg)
+    m.sp = 0xFF
+    out = []
+    last = None
+    while len(out) < frames:
+        m.step()
+        if m.pc == mainloop and mem[ready]:
+            if last is not None:
+                out.append(m.processorCycles - last)
+            mem[ready] = 0                      # the interrupt shows the frame
+            mem[shown] ^= 1
+            last = m.processorCycles
+    return out

@@ -1,24 +1,12 @@
-"""The EasyFlash cartridge (.crt): data stream, cartridge image, checks.
+"""The EasyFlash cartridge (.crt): data layout, cartridge image, checks.
 
 LAYOUT. Bank 0 holds the start code (ROMH, runs in Ultimax mode after reset)
-and the player (ROML, copied to $0801). The animation data starts in bank 1
-at $8000 and runs through $8000-$bfff of every bank up to bank 63:
-63 x 16 KB = 1,032,192 bytes.
-
-WITHOUT SOUND the data is the same ACX bit stream as in a .prg.
-
-WITH SOUND the data is a sequence of byte-aligned records:
-    $01 frame       a frame (header + tokens), padded to a whole byte
-    $02 n bytes     n (1..256, 0 = 256) bytes of samples, two 4-bit samples each
-    $03             START: the clock (raster interrupt) and the sound begin
-    $00             END
-The player handles them one after the other: a frame waits until the hidden
-screen is free, samples wait for space in the 8 KB ring buffer. The order of
-the records is planned on the C64's own clock:
-    frame f       when frame f-1 goes on screen (it can be drawn from then on)
-    samples       LEAD samples before they are played
-The samples for the first LEAD are put before the first frame and START, so
-the ring buffer is filled before anything plays.
+and the player (ROML, copied to $0801). The picture data starts in bank 1 at
+$8000 and runs through $8000-$bfff of every bank; it is the same ACX stream
+as in a .prg (or the nibble packer's stream). With sound, the samples follow
+in their own banks, from the next bank on: two 4-bit samples per byte. The
+NMI reads them straight from the cartridge, so the sound never depends on
+how fast the picture is decoded. Banks 1-63 hold 63 x 16 KB = 1,032,192 bytes.
 """
 
 from __future__ import annotations
@@ -28,7 +16,7 @@ import math
 from dataclasses import dataclass
 from functools import lru_cache
 
-from . import audio, cruncher
+from . import audio
 from .prg import RESOURCES
 
 BANK_SIZE = 0x4000
@@ -36,9 +24,6 @@ CHIP_SIZE = 0x2000
 DATA_BANKS = 63
 DATA_LIMIT = DATA_BANKS * BANK_SIZE          # 1,032,192 bytes
 
-REC_END, REC_FRAME, REC_AUDIO, REC_START = 0, 1, 2, 3
-RING_SAMPLES = 0x2000                        # $2000-$3fff
-LEAD_SAMPLES = 4096                          # samples in the ring ahead of the NMI
 
 
 class EasyFlashError(Exception):
@@ -46,8 +31,9 @@ class EasyFlashError(Exception):
 
 
 @lru_cache(maxsize=16)
-def _bank0(mode: str, sound: bool) -> tuple[bytes, dict]:
-    name = f"player_{'efs' if sound else 'ef'}_{mode}"
+def _bank0(mode: str, sound: bool, nibble: bool = False) -> tuple[bytes, dict]:
+    """mode: bw, quarter, grey, colour. nibble: data of the nibble packer (bw / quarter)."""
+    name = f"player_ef{'n' if nibble else ''}{'s' if sound else ''}_{mode}"
     data = (RESOURCES / f"{name}.bin").read_bytes()
     meta = json.loads((RESOURCES / f"{name}.json").read_text(encoding="utf-8"))
     if len(data) != 2 * CHIP_SIZE:
@@ -56,105 +42,36 @@ def _bank0(mode: str, sound: bool) -> tuple[bytes, dict]:
 
 
 # ---------------------------------------------------------------------------
-# the data stream
+# picture + sound
 # ---------------------------------------------------------------------------
 
+def banks_for(n: int) -> int:
+    return (n + BANK_SIZE - 1) // BANK_SIZE
+
+
+def total_size(video: int, sound: int) -> int:
+    """Bytes the cartridge needs for picture and sound (sound starts on a new bank)."""
+    if not sound:
+        return video
+    return banks_for(video) * BANK_SIZE + sound
+
+
 @dataclass
-class Stream:
-    data: bytes
-    frames: int
-    ticks: int
-    video_bytes: int
-    audio_bytes: int
+class Layout:
+    data: bytes                 # everything from bank 1 on (picture, padding, sound)
+    sound_bank: int = 0         # first bank of the sound (0 = no sound)
+    end_bank: int = 0           # the page behind the last sample
+    end_hi: int = 0
 
 
-def video_stream(cells, mode: str) -> Stream:
-    """Without sound: the plain ACX stream."""
-    data, st = cruncher.crunch(cells, mode)
-    ticks = len(cells)
-    return Stream(data, st.frames, ticks, len(data), 0)
-
-
-def sound_stream(cells, mode: str, fps: int, sound: bytes, period: int) -> Stream:
-    """With sound: frames and sample blocks as records, in the planned order.
-
-    sound: packed 4-bit samples (two per byte) for the whole animation.
-    """
-    frames = cruncher.crunch_frames(cells, mode)
-    tick = audio.tick_cycles(fps)
-    # (time in cycles, order, record bytes)
-    events: list[tuple[float, int, bytes]] = []
-    start_tick = 0
-    starts = []
-    for data, ticks in frames:
-        starts.append(start_tick)
-        start_tick += ticks
-    total_ticks = start_tick
-    lead = LEAD_SAMPLES * period
-    pre: list[bytes] = []
-    for b0 in range(0, len(sound), 256):
-        chunk = sound[b0:b0 + 256]
-        rec = bytes([REC_AUDIO, len(chunk) & 0xFF]) + chunk
-        t = 2 * b0 * period - lead
-        if t < 0:
-            pre.append(rec)
-        else:
-            events.append((t, 1, rec))
-    for f in range(1, len(frames)):
-        events.append((starts[f - 1] * tick, 0, bytes([REC_FRAME]) + frames[f][0]))
-    events.sort(key=lambda e: (e[0], e[1]))
-    out = bytearray()
-    for rec in pre:
-        out += rec
-    if frames:
-        out += bytes([REC_FRAME]) + frames[0][0]
-    out.append(REC_START)
-    for _, _, rec in events:
-        out += rec
-    out.append(REC_END)
-    vbytes = sum(len(d) + 1 for d, _ in frames)
-    return Stream(bytes(out), len(frames), total_ticks, vbytes, len(sound))
-
-
-def decode_sound_stream(data: bytes, mode: str) -> tuple[list[tuple[bytes, int]], bytes, list]:
-    """Reference decoder: (frames with ticks, sound bytes, record order)."""
-    pos = 0
-    frames: list = []
-    snd = bytearray()
-    order = []
-    prev = None
-    while True:
-        if pos >= len(data):
-            raise EasyFlashError("stream ends without END")
-        tag = data[pos]
-        pos += 1
-        order.append(tag)
-        if tag == REC_END:
-            return frames, bytes(snd), order
-        if tag == REC_START:
-            continue
-        if tag == REC_AUDIO:
-            n = data[pos] or 256
-            snd += data[pos + 1:pos + 1 + n]
-            pos += 1 + n
-            continue
-        if tag == REC_FRAME:
-            f, ticks, used = cruncher.decode_frame(data[pos:], prev, mode)
-            frames.append((f, ticks))
-            prev = f
-            pos += used
-            continue
-        raise EasyFlashError(f"unknown record {tag}")
-
-
-def estimate_size(video_bytes: int, frames: int, ticks: int, fps: int,
-                  period: int | None) -> int:
-    """Bytes of a stream with sound. video_bytes: the frames with their record byte."""
-    if not period:
-        return video_bytes
-    samples = audio.samples_for_ticks(ticks, fps, period)
-    sbytes = (samples + 1) // 2
-    return video_bytes + sbytes + 2 * math.ceil(sbytes / 256) + 2
+def layout(video: bytes, sound: bytes | None) -> Layout:
+    if not sound:
+        return Layout(video)
+    vb = max(1, banks_for(len(video)))
+    snd = sound + bytes([0x88]) * (-len(sound) % 256)        # whole pages (silence)
+    data = video + b"\xff" * (vb * BANK_SIZE - len(video)) + snd
+    end = len(snd)
+    return Layout(data, 1 + vb, 1 + vb + end // BANK_SIZE, 0x80 + (end % BANK_SIZE) // 256)
 
 
 # ---------------------------------------------------------------------------
@@ -181,9 +98,10 @@ def padded_data(data: bytes) -> bytes:
 
 
 def player_bank0(mode: str, sound: bool, fps: int, end_mode: int = 1,
-                 period: int = audio.RATES["8k"]) -> tuple[bytes, bytes]:
-    """(ROML, ROMH) of bank 0 with the frame rate, end mode and timer patched in."""
-    bank0, meta = _bank0(mode, sound)
+                 period: int = audio.RATES["8k"], lay: Layout | None = None,
+                 nibble: bool = False) -> tuple[bytes, bytes]:
+    """(ROML, ROMH) of bank 0 with frame rate, end mode, timer and sound banks patched in."""
+    bank0, meta = _bank0(mode, sound, nibble)
     if not meta["fps_min"] <= fps <= meta["fps_max"]:
         raise ValueError("frame rate out of range")
     roml = bytearray(bank0[:CHIP_SIZE])
@@ -195,19 +113,26 @@ def player_bank0(mode: str, sound: bool, fps: int, end_mode: int = 1,
         elif p["kind"] == "endmode":
             roml[p["offset"]] = 1 if end_mode else 0
     if sound:
-        t = meta["timer_patch"]
-        roml[t["lo"]] = (period - 1) & 0xFF
-        roml[t["hi"]] = (period - 1) >> 8
+        t = meta["sound_patch"]
+        roml[t["timer_lo"]] = (period - 1) & 0xFF
+        roml[t["timer_hi"]] = (period - 1) >> 8
+        if lay is not None:
+            roml[t["abank0"]] = lay.sound_bank
+            roml[t["aend_bank"]] = lay.end_bank
+            roml[t["aend_hi"]] = lay.end_hi
     return bytes(roml), bank0[CHIP_SIZE:]
 
 
-def build_crt(data: bytes, mode: str, fps: int, sound: bool = False,
+def build_crt(video: bytes, mode: str, fps: int, sound: bytes | None = None,
               period: int = audio.RATES["8k"], end_mode: int = 1,
-              title: str = "ANIM8OR") -> bytes:
-    """The complete .crt image."""
+              title: str = "ANIM8OR", nibble: bool = False) -> bytes:
+    """The complete .crt image. sound: packed 4-bit samples (None = no sound).
+    nibble: the video is the nibble packer's data (format v3 for bw, v4 for quarter)."""
+    lay = layout(video, sound)
+    data = lay.data
     if len(data) > DATA_LIMIT:
         raise EasyFlashError(f"data too large for the EasyFlash: {len(data)} > {DATA_LIMIT}")
-    roml, romh = player_bank0(mode, sound, fps, end_mode, period)
+    roml, romh = player_bank0(mode, bool(sound), fps, end_mode, period, lay, nibble)
     name = crt_name(title)
     head = (b"C64 CARTRIDGE   " + (0x40).to_bytes(4, "big") + b"\x01\x00"
             + (32).to_bytes(2, "big") + b"\x01\x00" + bytes(6) + name.ljust(32, b"\x00"))

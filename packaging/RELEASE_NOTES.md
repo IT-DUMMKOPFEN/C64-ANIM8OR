@@ -1,6 +1,6 @@
 **C64-ANIM8OR 0.9a – Experimental tool.** Idea and packer by IT-Dummkopfen.
 
-Turns GIF animations and videos (MP4 …) into black-and-white PETSCII animations
+Turns GIF animations and videos (MP4 …) into PETSCII animations (black/white, grey, 16 colours or full PETSCII)
 that play on a real Commodore 64 – flicker-free and in an endless loop.
 
 ### Downloads
@@ -29,7 +29,15 @@ app and choose *Open*, or allow it in *System Settings › Privacy & Security*.
 - The ACME player for ACX data is exported fully commented, like the others
 - **EasyFlash cartridge** (.crt): 1 MB for the animation, starts at power-on
 - **Sound** on the cartridge: 4-bit samples at 4, 6 or 8 kHz, in step with the
-  picture; ACME source of the cartridge and the data as separate files
+  picture; ACME source of the cartridge and the data as separate files.
+  The sound is played by an NMI straight from its own cartridge banks, so it
+  never stutters, even if a frame is too heavy for the C64
+- **Speed check** (ACX): the app simulates the C64 and says whether it keeps up
+- **Nibble packer on the cartridge** too (black/white, full or quarter blocks)
+- **16-colour PETSCII**: all 256 characters of the C64 × 16 colours per cell,
+  with an adjustable stability
+- **Flicker filter** for every packer and colour mode: a cell only changes if
+  the new value lasts 2–4 frames (typically 10–45 % less data)
 - Late frames are now shown at once and the film catches up (real time)
 - macOS build on the macos-15 runner (macos-14 was retired by GitHub)
 

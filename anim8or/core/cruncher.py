@@ -21,7 +21,9 @@ matching table):
 
 THE BIT STREAM
 --------------
-Bits are read from the bytes MSB first. Numbers n >= 1 use the interlaced
+Bits are read from the bytes MSB first. Whole bytes (4-bit literals) are
+taken from the stream where the reader stands, between the bit-buffer bytes
+(like ZX0): the bit reader loads its next byte only when it needs a bit. Numbers n >= 1 use the interlaced
 Elias gamma code: for every bit of n below its top bit (from the top down)
 "0" followed by that bit, then a closing "1". So 1 = "1", 2 = "001",
 3 = "011", 4 = "00001" ... A number costs 2 * floor(log2 n) + 1 bits.
@@ -32,7 +34,10 @@ Every frame starts with a header number v:
 
 Then come tokens until the frame has 1000 cells (p = cell position 0..999):
     0   L           PREV   copy L cells from the previous frame, same place
-    10  n  s*n      LIT    n literal symbols, `bits per literal` bits each
+    10  n  s*n      LIT    n literal symbols: 1 bit (bw) or 3 bits (grey) each
+                           in the bit stream; 4-bit symbols (quarter, colour)
+                           as whole BYTES, two per byte, high nibble first
+                           (an odd run leaves the last low nibble unused)
     110 o  L        MATCH  copy L cells from this frame, starting o cells back
                            (o = 1 repeats the last cell, o = 40 the row above;
                            the copy may overlap itself)
@@ -51,9 +56,21 @@ import numpy as np
 CELLS = 1000
 SCR_W = 40
 
-MODES = ("bw", "quarter", "grey", "colour")
-LIT_BITS = {"bw": 1, "quarter": 4, "grey": 3, "colour": 4}
-SYMBOLS = {"bw": 2, "quarter": 16, "grey": 5, "colour": 16}
+MODES = ("bw", "quarter", "grey", "colour", "petscii")
+LIT_BITS = {"bw": 1, "quarter": 4, "grey": 3, "colour": 4, "petscii": 8}
+SYMBOLS = {"bw": 2, "quarter": 16, "grey": 5, "colour": 16, "petscii": 256}
+
+
+def planes(mode: str) -> list[tuple[int, int, int]]:
+    """(first cell, end, literal bits) of the parts of a frame. PETSCII frames have
+    2000 cells: 1000 characters (8-bit literals) and 1000 colours (4-bit)."""
+    if mode == "petscii":
+        return [(0, 1000, 8), (1000, 2000, 4)]
+    return [(0, 1000, LIT_BITS[mode])]
+
+
+def frame_cells(mode: str) -> int:
+    return planes(mode)[-1][1]
 
 MAX_TICKS = 256                 # header v = ticks + 1 <= 257
 
@@ -70,7 +87,7 @@ def gamma_len(n: int) -> int:
     return 2 * (n.bit_length() - 1) + 1
 
 
-_GAMMA = np.array([0] + [gamma_len(n) for n in range(1, CELLS + 2)], dtype=np.int64)
+_GAMMA = np.array([0] + [gamma_len(n) for n in range(1, 2 * CELLS + 2)], dtype=np.int64)
 
 
 def zigzag(d: int) -> int:
@@ -82,24 +99,35 @@ def unzigzag(z: int) -> int:
 
 
 class BitWriter:
+    """Bits MSB first, and whole bytes in between (read by the C64 as bytes).
+
+    A byte for bits is reserved in the output when the first of its bits is
+    written - exactly when the C64's bit reader would load it.
+    """
+
     def __init__(self):
         self.out = bytearray()
-        self.acc = 0
-        self.n = 0
+        self.cur = -1
+        self.left = 0
         self.bits = 0
 
     def bit(self, b: int) -> None:
-        self.acc = (self.acc << 1) | (b & 1)
-        self.n += 1
+        if self.left == 0:
+            self.out.append(0)
+            self.cur = len(self.out) - 1
+            self.left = 8
+        self.left -= 1
+        if b & 1:
+            self.out[self.cur] |= 1 << self.left
         self.bits += 1
-        if self.n == 8:
-            self.out.append(self.acc)
-            self.acc = 0
-            self.n = 0
 
     def value(self, v: int, width: int) -> None:
         for i in range(width - 1, -1, -1):
             self.bit((v >> i) & 1)
+
+    def byte(self, v: int) -> None:
+        self.out.append(v & 0xFF)
+        self.bits += 8
 
     def gamma(self, n: int) -> None:
         if n < 1:
@@ -110,9 +138,29 @@ class BitWriter:
         self.bit(1)
 
     def getvalue(self) -> bytes:
-        if self.n:
-            return bytes(self.out) + bytes([self.acc << (8 - self.n)])
         return bytes(self.out)
+
+
+def lit_cost(n: int, lit_bits: int) -> int:
+    """Bits of n literal symbols (4 bits: packed bytes, 8 bits: bytes)."""
+    if lit_bits == 4:
+        return 8 * ((n + 1) // 2)
+    return n * lit_bits
+
+
+def write_literals(w: BitWriter, symbols: bytes, lit_bits: int) -> None:
+    if lit_bits == 8:
+        for x in symbols:
+            w.byte(x)
+        return
+    if lit_bits == 4:
+        for i in range(0, len(symbols), 2):
+            hi = symbols[i]
+            lo = symbols[i + 1] if i + 1 < len(symbols) else 0
+            w.byte((hi << 4) | lo)
+    else:
+        for x in symbols:
+            w.value(x, lit_bits)
 
 
 def _runs(eq: np.ndarray) -> np.ndarray:
@@ -135,6 +183,21 @@ class Token:
 # Contexts: which token came before. The prefix codes depend on it.
 CTX_PREV, CTX_LIT, CTX_OTHER = 0, 1, 2
 CTX_OF = {"prev": CTX_PREV, "lit": CTX_LIT, "match": CTX_OTHER, "move": CTX_OTHER}
+
+
+def _borders(lit_bits) -> set:
+    """Where one literal plane ends and the next starts (PETSCII: 1000)."""
+    if isinstance(lit_bits, list):
+        return {e for _, e, _ in lit_bits[:-1]}
+    return set()
+
+
+def ctx_after(kind: str, end: int, borders: set) -> int:
+    """The context after a token. A literal run that ends at a plane border
+    is followed by the context of the frame start (any token may follow)."""
+    if kind == "lit" and end in borders:
+        return CTX_OTHER
+    return CTX_OF[kind]
 # (bits, length) of the prefix of each token kind in each context; None = not allowed
 PREFIX = {
     CTX_PREV: {"lit": (0b0, 1), "match": (0b10, 2), "move": (0b11, 2)},
@@ -158,13 +221,16 @@ def best_k(lengths: list[int]) -> int:
 TOP_SOURCES = 3                 # per position: the longest runs of MOVE / MATCH tried
 
 
-def parse_frame(cur: np.ndarray, prev: np.ndarray | None, lit_bits: int,
+def parse_frame(cur: np.ndarray, prev: np.ndarray | None, lit_bits,
                 k: int = 0) -> tuple[list[Token], int]:
     """Optimal parse of one frame (PREV lengths with Exp-Golomb order k).
 
-    Returns (tokens, bits) - bits without the frame header.
+    lit_bits: bits per literal, or a list of planes (first, end, bits) - a
+    literal run never crosses a plane border. Returns (tokens, bits) - bits
+    without the frame header.
     """
-    n = CELLS
+    n = len(cur)
+    pl = lit_bits if isinstance(lit_bits, list) else [(0, n, lit_bits)]
     ar = np.arange(n)
     prev_run = None
     move_src = []           # (delta, token bits without the length, runs)
@@ -210,7 +276,7 @@ def parse_frame(cur: np.ndarray, prev: np.ndarray | None, lit_bits: int,
     b = cur.astype(np.int64)
     key = b[:n - HASH_LEN + 1].copy()
     for i in range(1, HASH_LEN):
-        key = key * 17 + b[i:n - HASH_LEN + 1 + i]
+        key = key * 257 + b[i:n - HASH_LEN + 1 + i]
     last: dict[int, list[int]] = {}
     fixed = set(MATCH_OFFSETS)
     for p, kv in enumerate(key.tolist()):
@@ -223,6 +289,8 @@ def parse_frame(cur: np.ndarray, prev: np.ndarray | None, lit_bits: int,
             o = p - q
             if o in fixed:
                 continue
+            if cb[p:p + HASH_LEN] != cb[q:q + HASH_LEN]:
+                continue                                  # (hash collision)
             ln = HASH_LEN
             while p + ln < n and cb[p + ln] == cb[p + ln - o]:
                 ln += 1
@@ -247,11 +315,19 @@ def parse_frame(cur: np.ndarray, prev: np.ndarray | None, lit_bits: int,
     chO: list = [None] * n
     litc = np.full(n + 1, INF, dtype=np.int64)        # cL as numpy
     litc[n] = 0
-    lit_base = np.array([G[m] + m * lit_bits for m in range(1, n + 1)], dtype=np.int64)
+    lit_bases = {b: np.array([G[m] + lit_cost(m, b) for m in range(1, n + 1)], dtype=np.int64)
+                 for _, _, b in pl}
+    plane_of = np.zeros(n, np.int64)
+    for i, (a, e, b) in enumerate(pl):
+        plane_of[a:e] = i
+    plane_of = plane_of.tolist()
     for p in range(n - 1, -1, -1):
         # best body of each kind (prefix not included), with the following context
-        lim = n - p
-        tot = lit_base[:lim] + litc[p + 1:p + 1 + lim]
+        a, e, b = pl[plane_of[p]]
+        lim = e - p
+        tot = lit_bases[b][:lim] + litc[p + 1:p + 1 + lim]
+        if e < n:                                     # a run up to the plane border
+            tot[lim - 1] = lit_bases[b][lim - 1] + min(cO[e], INF)
         j = int(tot.argmin())
         b_lit = int(tot[j])
         c_lit = ("lit", 0, j + 1)
@@ -314,36 +390,50 @@ def parse_frame(cur: np.ndarray, prev: np.ndarray | None, lit_bits: int,
     p = 0
     ctx = CTX_OTHER
     tables = (chP, chL, chO)
+    borders = {e for _, e, _ in pl[:-1]}
     while p < n:
         kind, arg, ln = tables[ctx][p]
         if kind == "lit":
             toks.append(Token("lit", ln, 0, cb[p:p + ln]))
         else:
             toks.append(Token(kind, ln, arg))
-        ctx = CTX_OF[kind]
+        ctx = ctx_after(kind, p + ln, borders)
         p += ln
     return toks, cO[0]
 
 
-def tokens_bits(toks: list[Token], lit_bits: int, k: int) -> int:
+def _bits_at(lit_bits, p: int) -> int:
+    if isinstance(lit_bits, list):
+        for a, e, b in lit_bits:
+            if a <= p < e:
+                return b
+    return lit_bits
+
+
+def tokens_bits(toks: list[Token], lit_bits, k: int) -> int:
     bits = 0
+    borders = _borders(lit_bits)
     ctx = CTX_OTHER
+    p = 0
     for t in toks:
         bits += PREFIX[ctx][t.kind][1]
         if t.kind == "prev":
             bits += eg_len(t.length, k)
         elif t.kind == "lit":
-            bits += gamma_len(t.length) + t.length * lit_bits
+            bits += gamma_len(t.length) + lit_cost(t.length, _bits_at(lit_bits, p))
         elif t.kind == "match":
             bits += gamma_len(t.arg) + gamma_len(t.length)
         else:
             bits += gamma_len(zigzag(t.arg)) + gamma_len(t.length)
-        ctx = CTX_OF[t.kind]
+        ctx = ctx_after(t.kind, p + t.length, borders)
+        p += t.length
     return bits
 
 
-def write_tokens(w: "BitWriter", toks: list[Token], lit_bits: int, k: int) -> None:
+def write_tokens(w: "BitWriter", toks: list[Token], lit_bits, k: int) -> None:
+    borders = _borders(lit_bits)
     ctx = CTX_OTHER
+    p = 0
     for t in toks:
         code, width = PREFIX[ctx][t.kind]
         w.value(code, width)
@@ -353,15 +443,15 @@ def write_tokens(w: "BitWriter", toks: list[Token], lit_bits: int, k: int) -> No
             w.value(m & ((1 << k) - 1), k)
         elif t.kind == "lit":
             w.gamma(t.length)
-            for s in t.symbols:
-                w.value(s, lit_bits)
+            write_literals(w, t.symbols, _bits_at(lit_bits, p))
         elif t.kind == "match":
             w.gamma(t.arg)
             w.gamma(t.length)
         else:
             w.gamma(zigzag(t.arg))
             w.gamma(t.length)
-        ctx = CTX_OF[t.kind]
+        ctx = ctx_after(t.kind, p + t.length, borders)
+        p += t.length
 
 
 @dataclass
@@ -370,6 +460,9 @@ class CrunchStats:
     hold_frames: int = 0        # frames that only extend the time of the previous one
     tokens: dict = field(default_factory=lambda: {"prev": 0, "lit": 0, "match": 0, "move": 0})
     cells: dict = field(default_factory=lambda: {"prev": 0, "lit": 0, "match": 0, "move": 0})
+    # per written frame: (ticks, PREV tokens, LIT tokens, MATCH tokens, MOVE tokens,
+    # literal cells, copied cells (MATCH + MOVE), bits) - for the speed check
+    frame_info: list = field(default_factory=list)
 
 
 @dataclass
@@ -394,18 +487,21 @@ class Cruncher:
     def __post_init__(self):
         if self.mode not in MODES:
             raise ValueError(f"unknown mode {self.mode}")
-        self.lit_bits = LIT_BITS[self.mode]
+        self.lit_bits = planes(self.mode) if self.mode == "petscii" else LIT_BITS[self.mode]
         self.top = SYMBOLS[self.mode] - 1
+        self.cells = frame_cells(self.mode)
 
     def _as_array(self, frame) -> np.ndarray:
         if isinstance(frame, np.ndarray):
             a = frame.astype(np.uint8).reshape(-1)
         else:
             a = np.frombuffer(b"".join(bytes(r) for r in frame), dtype=np.uint8)
-        if a.size != CELLS:
-            raise ValueError("a frame must have 1000 cells")
+        if a.size != self.cells:
+            raise ValueError(f"a frame must have {self.cells} cells")
         if int(a.max(initial=0)) > self.top:
             raise ValueError(f"cell values must be 0..{self.top}")
+        if self.mode == "petscii" and int(a[1000:].max(initial=0)) > 15:
+            raise ValueError("colours must be 0..15")
         return a
 
     def add_frame(self, frame) -> None:
@@ -435,9 +531,15 @@ class Cruncher:
         write_tokens(self._w, self._pending_toks, self.lit_bits, self._pending_k)
         st = self.stats
         st.frames += 1
+        n = {"prev": 0, "lit": 0, "match": 0, "move": 0}
+        c = dict(n)
         for t in self._pending_toks:
             st.tokens[t.kind] += 1
             st.cells[t.kind] += t.length
+            n[t.kind] += 1
+            c[t.kind] += t.length
+        st.frame_info.append((self._ticks, n["prev"], n["lit"], n["match"], n["move"],
+                              c["lit"], c["match"] + c["move"], self._pending_bits))
         self._prev = self._pending
         self._pending = None
         self._pending_toks = []
@@ -489,24 +591,44 @@ class BitReader:
     def __init__(self, data: bytes):
         self.data = data
         self.pos = 0
-        self.byte = 0
+        self.cur = 0
         self.left = 0
 
     def bit(self) -> int:
         if self.left == 0:
             if self.pos >= len(self.data):
                 raise DecodeError("data ends too early")
-            self.byte = self.data[self.pos]
+            self.cur = self.data[self.pos]
             self.pos += 1
             self.left = 8
         self.left -= 1
-        return (self.byte >> self.left) & 1
+        return (self.cur >> self.left) & 1
 
     def value(self, width: int) -> int:
         v = 0
         for _ in range(width):
             v = (v << 1) | self.bit()
         return v
+
+    def byte(self) -> int:
+        if self.pos >= len(self.data):
+            raise DecodeError("data ends too early")
+        b = self.data[self.pos]
+        self.pos += 1
+        return b
+
+    def literals(self, n: int, lit_bits: int) -> list:
+        if lit_bits == 8:
+            return [self.byte() for _ in range(n)]
+        if lit_bits == 4:
+            out = []
+            while len(out) < n:
+                b = self.byte()
+                out.append(b >> 4)
+                if len(out) < n:
+                    out.append(b & 15)
+            return out
+        return [self.value(lit_bits) for _ in range(n)]
 
     def gamma(self) -> int:
         v = 1
@@ -518,8 +640,10 @@ class BitReader:
 
 
 def decode(data: bytes, mode: str = "bw") -> list[tuple[bytes, int]]:
-    """Returns [(frame of 1000 symbols, ticks), ...] up to END."""
-    lit_bits = LIT_BITS[mode]
+    """Returns [(frame of 1000 symbols (PETSCII: 2000), ticks), ...] up to END."""
+    pl = planes(mode)
+    CELLS = frame_cells(mode)
+    borders = {e for _, e, _ in pl[:-1]}
     r = BitReader(data)
     out = []
     prev: bytearray | None = None
@@ -550,10 +674,15 @@ def decode(data: bytes, mode: str = "bw") -> list[tuple[bytes, int]]:
             ctx = CTX_OF[kind]
             if kind == "lit":
                 n = r.gamma()
+                if p + n in borders:
+                    ctx = CTX_OTHER
                 if p + n > CELLS:
                     raise DecodeError("literal run beyond the frame")
-                for _ in range(n):
-                    cur[p] = r.value(lit_bits)
+                bits = next(b for a, e, b in pl if a <= p < e)
+                if not any(a <= p and p + n <= e for a, e, _ in pl):
+                    raise DecodeError("literal run crosses a plane")
+                for x in r.literals(n, bits):
+                    cur[p] = x
                     p += 1
                 continue
             if kind == "match":
@@ -586,107 +715,3 @@ def expand(decoded: Sequence[tuple[bytes, int]]) -> list[bytes]:
     for f, t in decoded:
         out += [f] * t
     return out
-
-
-# ---------------------------------------------------------------------------
-# frames on byte boundaries (for streams that mix frames with other records)
-# ---------------------------------------------------------------------------
-
-def crunch_frames(frames: Iterable, mode: str = "bw") -> list[tuple[bytes, int]]:
-    """Crunch every frame into its own bytes: [(frame bytes, ticks), ...].
-
-    Equal consecutive frames only make a frame stay longer (up to MAX_TICKS
-    ticks). Every frame is a complete header + tokens bit stream, padded with
-    0 bits to a whole byte; the player drops the rest of its bit buffer after
-    a frame. The first frame never uses the previous one.
-    """
-    lit_bits = LIT_BITS[mode]
-    top = SYMBOLS[mode] - 1
-    out: list = []
-    prev = None
-    pending = None
-    ticks = 0
-    k_guess = 0
-
-    def flush():
-        nonlocal prev, k_guess
-        toks, _ = parse_frame(pending, prev, lit_bits, k_guess)
-        k = best_k([t.length for t in toks if t.kind == "prev"])
-        k_guess = k
-        w = BitWriter()
-        w.gamma(ticks + 1)
-        w.value(k, 3)
-        write_tokens(w, toks, lit_bits, k)
-        out.append((w.getvalue(), ticks))
-        prev = pending
-
-    for f in frames:
-        a = np.asarray(f, dtype=np.uint8).reshape(-1)
-        if a.size != CELLS or int(a.max(initial=0)) > top:
-            raise ValueError("bad frame")
-        if pending is not None and np.array_equal(a, pending) and ticks < MAX_TICKS:
-            ticks += 1
-            continue
-        if pending is not None:
-            flush()
-        pending = a
-        ticks = 1
-    if pending is not None:
-        flush()
-    return out
-
-
-def decode_frame(data: bytes, prev: bytes | None, mode: str) -> tuple[bytes, int, int]:
-    """Decode one byte-aligned frame. Returns (frame, ticks, bytes used)."""
-    r = BitReader(data)
-    v = r.gamma()
-    if v < 2:
-        raise DecodeError("not a frame")
-    ticks = v - 1
-    k = r.value(3)
-    lit_bits = LIT_BITS[mode]
-    cur = bytearray(CELLS)
-    p = 0
-    ctx = CTX_OTHER
-    while p < CELLS:
-        if ctx == CTX_OTHER:
-            if r.bit() == 0:
-                kind = "prev"
-            elif r.bit() == 0:
-                kind = "lit"
-            else:
-                kind = "move" if r.bit() else "match"
-        else:
-            if r.bit() == 0:
-                kind = "lit" if ctx == CTX_PREV else "prev"
-            else:
-                kind = "move" if r.bit() else "match"
-        ctx = CTX_OF[kind]
-        if kind == "lit":
-            n = r.gamma()
-            if p + n > CELLS:
-                raise DecodeError("literal run beyond the frame")
-            for _ in range(n):
-                cur[p] = r.value(lit_bits)
-                p += 1
-            continue
-        if kind == "match":
-            o = r.gamma()
-            ln = r.gamma()
-            if o > p or p + ln > CELLS:
-                raise DecodeError("bad MATCH")
-            for _ in range(ln):
-                cur[p] = cur[p - o]
-                p += 1
-            continue
-        if kind == "prev":
-            d = 0
-            ln = (((r.gamma() - 1) << k) | r.value(k)) + 1
-        else:
-            d = unzigzag(r.gamma())
-            ln = r.gamma()
-        if prev is None or p + ln > CELLS or p + d < 0 or p + d + ln > CELLS:
-            raise DecodeError("bad PREV/MOVE")
-        cur[p:p + ln] = prev[p + d:p + d + ln]
-        p += ln
-    return bytes(cur), ticks, r.pos

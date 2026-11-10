@@ -4,30 +4,33 @@
   "target": "easyflash",
   "sound": true,
   "load_address": 2049,
-  "player_end": 4574,
-  "code_size": 2525,
+  "player_end": 5500,
+  "code_size": 3451,
   "vsync_hz": 50,
   "fps_min": 3,
   "fps_max": 25,
   "fps_patches": [
     {
-      "offset": 154,
-      "address": "$089b",
+      "offset": 163,
+      "address": "$08a4",
       "kind": "vsync_minus_fps"
     },
     {
-      "offset": 790,
-      "address": "$0b17",
+      "offset": 817,
+      "address": "$0b32",
       "kind": "fps"
     },
     {
-      "offset": 2240,
-      "address": "$10c1",
+      "offset": 2457,
+      "address": "$119a",
       "kind": "endmode"
     }
   ],
-  "timer_patch": {
-    "lo": 2523,
-    "hi": 2524
+  "sound_patch": {
+    "timer_lo": 3446,
+    "timer_hi": 3447,
+    "abank0": 3448,
+    "aend_bank": 3449,
+    "aend_hi": 3450
   }
 }

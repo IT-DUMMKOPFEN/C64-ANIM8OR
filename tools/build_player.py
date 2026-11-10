@@ -33,9 +33,9 @@ DATA_START = 0x1000
 VSYNC_HZ = 50
 FPS_RANGE = range(3, 26)
 DEFAULT_TIMER = 123                       # 8 kHz (patched by the app)
-MODES = {"bw": 0, "quarter": 1, "grey": 2, "colour": 3}
+MODES = {"bw": 0, "quarter": 1, "grey": 2, "colour": 3, "petscii": 4}
 
-# name -> (template, target 0 = prg / 1 = easyflash, sound, ACX mode or None)
+# name -> (template, target 0 = prg / 1 = easyflash, sound, mode or None[, format])
 VARIANTS: dict[str, tuple] = {
     "full": ("player_template.asm", 0, 0, None),
     "quarter": ("player_quarter_template.asm", 0, 0, None),
@@ -46,6 +46,10 @@ for _m in MODES:
     VARIANTS[f"ef_{_m}"] = ("player_acx_template.asm", 1, 0, _m)
 for _m in MODES:
     VARIANTS[f"efs_{_m}"] = ("player_acx_template.asm", 1, 1, _m)
+# EasyFlash with the nibble packer's data (black/white v3, quarter blocks v4)
+for _m in ("bw", "quarter"):
+    VARIANTS[f"efn_{_m}"] = ("player_acx_template.asm", 1, 0, _m, 1)
+    VARIANTS[f"efns_{_m}"] = ("player_acx_template.asm", 1, 1, _m, 1)
 FILE_BASE = {"full": "player", "quarter": "player_quarter"}
 
 
@@ -56,14 +60,16 @@ def file_base(name: str) -> str:
 def fill_template(fps: int, data_file: str, prg_file: str, player_file: str = "player.asm",
                   title: str = "-", version: str = "0.9a", quality: str = "full",
                   end_mode: int = 0, timer: int = DEFAULT_TIMER) -> str:
-    template, target, sound, mode = VARIANTS[quality]
+    template, target, sound, mode = VARIANTS[quality][:4]
+    fmt = VARIANTS[quality][4] if len(VARIANTS[quality]) > 4 else 0
     t = (RES / template).read_text(encoding="utf-8")
     for k, v in {"@FPS@": str(fps), "@DATA_FILE@": data_file, "@PRG_FILE@": prg_file,
                  "@PLAYER_FILE@": player_file, "@PRG_NAME@": Path(prg_file).stem.upper(),
                  "@TITLE@": title, "@VERSION@": version,
                  "@MODE@": str(MODES.get(mode, 0)), "@ENDMODE@": str(end_mode),
                  "@TARGET@": str(target), "@AUDIO@": str(sound),
-                 "@TIMER@": str(timer)}.items():
+                 "@TIMER@": str(timer), "@FORMAT@": str(fmt), "@ABANK@": "2", "@AENDBANK@": "3",
+                 "@AENDHI@": "$80"}.items():
         t = t.replace(k, v)
     return t
 
@@ -118,8 +124,8 @@ def assemble_cart(fps: int, acme: str, quality: str, end_mode: int = 1,
     """ACME output (.crt bytes) for an EasyFlash player with one bank of END data."""
     with tempfile.TemporaryDirectory() as d:
         dp = Path(d)
-        sound = VARIANTS[quality][2]
-        data = (bytes([0]) if sound else bytes([0x80])) + bytes([0xFF]) * 0x3FFF
+        nib = len(VARIANTS[quality]) > 4
+        data = (bytes([0xFE, 0x00]) if nib else bytes([0x80])) + bytes([0xFF]) * (0x4000 - (2 if nib else 1))
         (dp / "data.bin").write_bytes(data)
         (dp / "player.asm").write_text(fill_template(fps, "data.bin", "out.prg", quality=quality,
                                                      end_mode=end_mode), encoding="utf-8")
@@ -171,7 +177,7 @@ def _endmode_patch(base: bytes, ask: bytes) -> dict:
 
 
 def build(acme: str, quality: str = "full") -> tuple[bytes, dict]:
-    template, target, sound, mode = VARIANTS[quality]
+    template, target, sound, mode = VARIANTS[quality][:4]
     if target == 1:
         return build_cart(acme, quality)
     acx = mode is not None
@@ -219,9 +225,9 @@ def build_cart(acme: str, quality: str) -> tuple[bytes, dict]:
             "code_size": player_end - LOAD, "vsync_hz": VSYNC_HZ,
             "fps_min": FPS_RANGE[0], "fps_max": FPS_RANGE[-1], "fps_patches": patches}
     if sound:
-        lo, hi = _last_symbols["timer_lo"], _last_symbols["timer_hi"]
-        meta["timer_patch"] = {"lo": lo - LOAD, "hi": hi - LOAD}
-        if base[lo - LOAD] != (DEFAULT_TIMER - 1) & 0xFF:
+        names = ("timer_lo", "timer_hi", "abank0", "aend_bank", "aend_hi")
+        meta["sound_patch"] = {n: _last_symbols[n] - LOAD for n in names}
+        if base[_last_symbols["timer_lo"] - LOAD] != (DEFAULT_TIMER - 1) & 0xFF:
             raise RuntimeError("timer byte not found")
     return base, meta
 

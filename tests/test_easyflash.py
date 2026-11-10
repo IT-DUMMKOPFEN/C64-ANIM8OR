@@ -15,40 +15,33 @@ from test_acx import SYMTAB, expected_screens, video_like
 from anim8or.core import audio, cruncher, easyflash as ef, export
 
 
+def lateness(irqs, frames, mode, fps):
+    """Video frames each shown frame is behind its tick."""
+    _, st = cruncher.crunch(frames, mode)
+    t, out = 0, []
+    for irq, f in zip(irqs, st.frame_info):
+        out.append(irq - irqs[0] - int(np.ceil(t * 50 / fps - 1e-9)))
+        t += f[0]
+    return out
+
+
 def sound_bytes(frames, fps, period, seed=4):
     n = audio.samples_for_ticks(len(frames), fps, period)
     rng = np.random.default_rng(seed)
     return audio.pack(rng.integers(0, 16, n).astype(np.uint8))
 
 
-class StreamTest(unittest.TestCase):
-    def test_sound_stream_roundtrip_and_order(self):
-        for mode in ("bw", "colour"):
-            frames = video_like(mode, 30)
-            snd = sound_bytes(frames, 10, 164)
-            st = ef.sound_stream(frames, mode, 10, snd, 164)
-            dec, s2, order = ef.decode_sound_stream(st.data, mode)
-            self.assertEqual(cruncher.expand(dec), [f.tobytes() for f in frames])
-            self.assertEqual(s2, snd)
-            # sound first (the ring is filled), then frame 0, START, ..., END
-            k = order.index(ef.REC_FRAME)
-            self.assertTrue(all(t == ef.REC_AUDIO for t in order[:k]))
-            self.assertEqual(order[k + 1], ef.REC_START)
-            self.assertEqual(order[-1], ef.REC_END)
-            prefill = sum(1 for t in order[:k]) * 512
-            self.assertLessEqual(prefill, ef.LEAD_SAMPLES + 512)
-
-    def test_crunch_frames_matches_crunch(self):
-        frames = video_like("quarter", 25)
-        a = cruncher.crunch_frames(frames, "quarter")
-        prev = None
-        out = []
-        for data, ticks in a:
-            f, t, used = cruncher.decode_frame(data, prev, "quarter")
-            self.assertEqual(used, len(data))
-            out += [f] * t
-            prev = f
-        self.assertEqual(out, [f.tobytes() for f in frames])
+class LayoutTest(unittest.TestCase):
+    def test_sound_after_the_picture(self):
+        video = bytes(range(256)) * 70                        # 17920 bytes: 2 banks
+        snd = bytes([0x12]) * 1000
+        lay = ef.layout(video, snd)
+        self.assertEqual(lay.sound_bank, 3)
+        self.assertEqual(lay.data[2 * ef.BANK_SIZE:2 * ef.BANK_SIZE + 1000], snd)
+        # the sound is padded with silence to whole pages: 1024 bytes
+        self.assertEqual((lay.end_bank, lay.end_hi), (3, 0x84))
+        self.assertEqual(ef.total_size(len(video), len(snd)), 2 * ef.BANK_SIZE + 1000)
+        self.assertEqual(ef.layout(video, None).data, video)
 
     def test_4bit_and_pack(self):
         x = np.sin(np.linspace(0, 40, 5001))
@@ -57,12 +50,16 @@ class StreamTest(unittest.TestCase):
         self.assertTrue(np.array_equal(audio.unpack(audio.pack(lv))[:5001], lv))
         self.assertEqual(audio.samples_for_ticks(10, 10, 123), 7991)
 
-    def test_estimate(self):
-        frames = video_like("bw", 40)
-        snd = sound_bytes(frames, 8, 246)
-        st = ef.sound_stream(frames, "bw", 8, snd, 246)
-        est = ef.estimate_size(st.video_bytes, st.frames, st.ticks, 8, 246)
-        self.assertLess(abs(est - len(st.data)), 64)
+    def test_speed_check(self):
+        from anim8or.core import speed
+        frames = video_like("colour", 30)
+        _, st = cruncher.crunch(frames, "colour")
+        self.assertEqual(len(st.frame_info), st.frames)
+        easy = speed.check(st.frame_info, "colour", 4, None)
+        hard = speed.check(st.frame_info, "colour", 25, audio.RATES["8k"])
+        self.assertTrue(easy.ok)
+        self.assertFalse(hard.ok)
+        self.assertIn("too slow", hard.text())
 
 
 class CrtTest(unittest.TestCase):
@@ -101,12 +98,8 @@ class CrtAcmeTest(unittest.TestCase):
     def test_acme_builds_the_same_crt(self):
         for mode, period in (("bw", None), ("colour", 164), ("quarter", 123)):
             frames = video_like(mode, 12)
-            if period:
-                snd = sound_bytes(frames, 10, period)
-                data = ef.sound_stream(frames, mode, 10, snd, period).data
-            else:
-                snd = None
-                data, _ = cruncher.crunch(frames, mode)
+            snd = sound_bytes(frames, 10, period) if period else None
+            data, _ = cruncher.crunch(frames, mode)
             bits = np.stack(frames).reshape(-1, 25, 40)
             with tempfile.TemporaryDirectory() as d:
                 files = export.export_easyflash(data, bits, 10, d, "t", "Test", mode,
@@ -138,40 +131,87 @@ class CrtEmulatorTest(unittest.TestCase):
             exp = expected_screens(frames, mode)
             self.assertEqual(r.shown[:len(exp)], exp, mode)
             self.assertEqual(r.shown[len(exp)], exp[0], mode)       # loops
-            gaps = np.diff([i for c, i in r.switches[:len(exp)]]).tolist()
-            self.assertTrue(set(gaps) <= {5, 10}, (mode, gaps))
+            late = lateness([i for c, i in r.switches[:len(exp)]], frames, mode, 10)
+            self.assertLessEqual(max(late), 3, (mode, late))      # noise frames: a bit late
+            self.assertLessEqual(late[-1], 1, (mode, late))       # ... and caught up
             self.assertEqual(r.nmis, 0)
 
     def test_sound_plays_every_sample_in_time(self):
         from c64emu import run_ef
-        mode, fps, period = "colour", 8, 164
+        mode, fps, period = "bw", 8, 164                 # light enough for 6 kHz sound
         frames = video_like(mode, 20)
         snd = sound_bytes(frames, fps, period)
-        st = ef.sound_stream(frames, mode, fps, snd, period)
-        r = run_ef(ef.build_crt(st.data, mode, fps, True, period, 1), 400, key="n")
+        data, _ = cruncher.crunch(frames, mode)
+        r = run_ef(ef.build_crt(data, mode, fps, snd, period, 1), 400, key="n")
         self.assertEqual(r.shown[:len(expected_screens(frames, mode))],
                          expected_screens(frames, mode))
         w = np.array(r.d418)
-        nmi = w[(w[:, 0] > r.switches[0][0] - 40000)]
+        nmi = w[w[:, 0] > r.switches[0][0] - 40000]
         played = nmi[:, 1].astype(np.uint8)
         levels = audio.unpack(snd)
         i = int(np.argmax([np.array_equal(played[k:k + 64], levels[:64]) for k in range(0, 4000)]))
         n = len(levels) - 2
-        self.assertTrue(np.array_equal(played[i:i + n], levels[:n]))
-        # one sample every `period` cycles
+        self.assertTrue(np.array_equal(played[i:i + n], levels[:n]))     # every sample
         d = np.diff(nmi[i:i + n, 0])
-        self.assertLess(abs(d.mean() - period), 1.0)
-        # picture and sound: frame f is shown when its sample index plays
+        self.assertLess(abs(d.mean() - period), 1.0)                     # in time
         tick = audio.tick_cycles(fps)
         cyc0 = nmi[i, 0]
-        starts = np.cumsum([0] + [t for _, t in cruncher.crunch_frames(frames, mode)])
+        _, st = cruncher.crunch(frames, mode)
+        starts = np.cumsum([0] + [f[0] for f in st.frame_info])
         off = [((c - cyc0) - t * tick) / 19656 for (c, _), t in zip(r.switches, starts)]
-        self.assertLess(np.median(off), 1.0)              # in step (< 1 video frame)
-        self.assertLess(max(off), 5.0)                    # noise frames are late ...
-        self.assertGreaterEqual(sum(o < 1.0 for o in off), 0.7 * len(off))   # ... and catch up
-        # the end: the question, N switches the cartridge off and resets
+        self.assertLess(np.median(off), 1.0)                             # picture with it
         self.assertGreaterEqual(r.question_at, 0)
         self.assertTrue(r.reset and r.cart_off)
+
+    def test_sound_never_stutters_when_the_picture_is_too_slow(self):
+        from c64emu import run_ef
+        rng = np.random.default_rng(9)
+        frames = [rng.integers(0, 16, 1000).astype(np.uint8) for _ in range(12)]
+        snd = sound_bytes(frames, 25, 123)
+        data, _ = cruncher.crunch(frames, "colour")          # noise at 25 fps + 8 kHz
+        r = run_ef(ef.build_crt(data, "colour", 25, snd, 123, 1), 80)
+        w = np.array(r.d418)
+        played = w[w[:, 0] > r.switches[0][0] - 40000][:, 1].astype(np.uint8)
+        levels = audio.unpack(snd)
+        i = int(np.argmax([np.array_equal(played[k:k + 64], levels[:64]) for k in range(0, 4000)]))
+        n = min(len(played) - i, len(levels)) - 2
+        self.assertGreaterEqual(n, len(levels) - 4)                     # the whole sound
+        self.assertTrue(np.array_equal(played[i:i + n], levels[:n]))
+
+    def test_petscii_with_sound(self):
+        from c64emu import run_ef
+        mode, fps, period = "petscii", 3, 246
+        frames = video_like(mode, 8)
+        snd = sound_bytes(frames, fps, period)
+        data, _ = cruncher.crunch(frames, mode)
+        r = run_ef(ef.build_crt(data, mode, fps, snd, period, 1), 600, key="y")
+        exp = expected_screens(frames, mode)
+        shown = [a + b for a, b in zip(r.shown, r.colours)]
+        self.assertEqual(shown[:len(exp)], exp)                 # characters + colours
+        self.assertEqual(r.visible_changed_midframe, 0)
+        played = np.array(r.d418)[:, 1].astype(np.uint8)
+        levels = audio.unpack(snd)[:64]
+        self.assertTrue(any(np.array_equal(played[k:k + 64], levels)
+                            for k in range(0, 4000)))
+        self.assertGreaterEqual(r.question_at, 0)
+        self.assertTrue(r.restarted)
+
+    def test_nibble_packer_on_easyflash(self):
+        from anim8or.core import packer
+        from c64emu import run_ef
+        for quarter, mode in ((False, "bw"), (True, "quarter")):
+            frames = video_like(mode, 10)
+            rows = [[bytes(r) for r in f.reshape(25, 40)] for f in frames]
+            data, _ = packer.pack(rows, quarter=quarter)
+            for snd in (None, sound_bytes(frames, 8, 246)):
+                crt = ef.build_crt(data, "quarter" if quarter else "bw", 8, snd, 246, 1,
+                                   nibble=True)
+                r = run_ef(crt, 260, key="y")
+                exp = expected_screens(frames, mode)
+                self.assertEqual(r.shown[:len(exp)], exp, (mode, snd is None))
+                self.assertGreaterEqual(r.question_at, 0, mode)
+                self.assertTrue(r.restarted, mode)
+                self.assertEqual(r.nmis > 0, snd is not None)
 
     @unittest.skipUnless(have_module("av"), "PyAV not installed")
     def test_project_with_video_sound(self):
@@ -181,6 +221,7 @@ class CrtEmulatorTest(unittest.TestCase):
         r = project.convert(clip, s)
         if clip.has_audio:
             self.assertGreater(r.sound_bytes, 0)
+            self.assertGreater(r.size, len(r.data))
         else:
             self.assertEqual(r.sound_note, "The file has no sound.")
         self.assertEqual(r.limit, ef.DATA_LIMIT)

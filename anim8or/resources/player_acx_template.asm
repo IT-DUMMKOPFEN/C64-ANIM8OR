@@ -75,21 +75,29 @@
 FPS        = @FPS@          ; animation frames per second, 1 ... VSYNC_HZ
 VSYNC_HZ   = 50         ; video frames per second: PAL = 50, NTSC = 60
 END_MODE   = @ENDMODE@          ; at the end: 0 = start again, 1 = ask PLAY AGAIN? (Y/N)
-MODE       = @MODE@          ; 0 = black/white, 1 = quarter blocks, 2 = grey, 3 = colour
+MODE       = @MODE@          ; 0 = black/white, 1 = quarter blocks, 2 = grey, 3 = colour,
+                        ; 4 = PETSCII (character + colour per cell)
                         ; (must match the data - set by C64-ANIM8OR)
 ZP         = $02        ; first of 16 zero-page bytes used by the player
 TARGET     = @TARGET@          ; 0 = program (.prg), 1 = EasyFlash cartridge (.crt)
 AUDIO      = @AUDIO@          ; 1 = with sound (EasyFlash only): 4-bit samples via $d418
+FORMAT     = @FORMAT@          ; 0 = ACX cruncher data, 1 = ANIM8OR nibble packer data
+                        ; (formats v3 / v4; EasyFlash only - the .prg players for
+                        ; the nibble packer are player_template.asm and
+                        ; player_quarter_template.asm)
 
 !if FPS < 1 or FPS > VSYNC_HZ {
     !error "FPS must be between 1 and VSYNC_HZ"
 }
-!if MODE < 0 or MODE > 3 {
-    !error "MODE must be 0..3"
+!if MODE < 0 or MODE > 4 {
+    !error "MODE must be 0..4"
 }
 
 !if AUDIO and TARGET = 0 {
     !error "sound is only available on the EasyFlash cartridge"
+}
+!if FORMAT = 1 and (TARGET = 0 or MODE > 1) {
+    !error "the nibble format is used here only on the EasyFlash, black/white or quarter blocks"
 }
 
 !cpu 6510
@@ -106,8 +114,14 @@ MODE_BW      = 0
 MODE_QUARTER = 1
 MODE_GREY    = 2
 MODE_COLOUR  = 3
+MODE_PETSCII = 4
 
-BITMAP = (MODE >= MODE_GREY)    ; grey and colour use the bitmap mode
+BITMAP = (MODE = MODE_GREY) or (MODE = MODE_COLOUR)   ; these use the bitmap mode
+PETSCII = (MODE = MODE_PETSCII)
+; PETSCII: every cell is a character (any of the 256) with its own colour. The
+; frames have 2000 cells: the 1000 characters, then the 1000 colours. Each
+; text screen is followed by its colour buffer ($0400 + $07e8, $0c00 + $0fe8);
+; the colours go into the colour RAM when the screen is switched (STEP 7).
 
 !if BITMAP {
 ; ---- bitmap modes: VIC bank 3 ($c000-$ffff) ---------------------------------
@@ -136,8 +150,14 @@ DATA_END   = $d000
 !if MODE = MODE_QUARTER { LIT_BITS = 4 }
 !if MODE = MODE_GREY    { LIT_BITS = 3 }
 !if MODE = MODE_COLOUR  { LIT_BITS = 4 }
+!if PETSCII             { LIT_BITS = 8 }
 
+!if PETSCII {
+CELLS       = 2000
+COLBUF      = 1000      ; the colour buffer follows the screen
+} else {
 CELLS       = 1000
+}
 TARGET_PRG  = 0
 TARGET_EF   = 1
 !if TARGET = TARGET_EF {
@@ -148,19 +168,10 @@ DATA_BANK   = 1         ; the data starts in bank 1 at $8000
 } else {
 PORT01      = $36       ; BASIC ROM off (RAM at $a000), KERNAL and I/O on
 }
-!if AUDIO {
-RING        = $2000     ; ring buffer for the samples: $2000-$3fff
-RING_END    = $4000
-RING_PAGES  = (RING_END - RING) / 256
-hinib       = $4000     ; 256 bytes: x >> 4   (made at the start)
-lonib       = $4100     ; 256 bytes: x & 15
-REC_END     = 0         ; the records of a stream with sound (see STEP 11)
-REC_FRAME   = 1
-REC_AUDIO   = 2
-REC_START   = 3
-}
 RASTER_LINE = 251
 KERNAL_IRQ_EXIT = $ea81
+
+SPANS     = 64          ; change list: at most 64 stretches per frame (STEP 6.7)
 
 CTX_OTHER = 0           ; the token before was MATCH / MOVE, or frame start
 CTX_PREV  = 1
@@ -177,7 +188,17 @@ tmp     = ZP + 11       ; 1
 kpar    = ZP + 12       ; 1: Exp-Golomb order of this frame
 ctx     = ZP + 13       ; 1: kind of the token before
 cnt     = ZP + 14       ; 2: literal counter
-wp      = ZP + 16       ; 2: sound: write pointer into the ring (low byte 0, Y = offset)
+abank   = ZP + 16       ; 1: EasyFlash bank of the sound (used by the NMI)
+pos     = ZP + 18       ; 2: cell number (0..999) of dst, for the change list
+tmp2    = ZP + 20       ; 1
+tmp3    = ZP + 21       ; 1
+icol    = ZP + 22       ; 2: PETSCII, in the interrupt: colour buffer of the screen
+ip      = ZP + 24       ; 2:   source
+iq      = ZP + 26       ; 2:   colour RAM
+ilen    = ZP + 28       ; 2:   length
+!if TARGET = 1 {
+bank    = ZP + 17       ; 1: EasyFlash bank of the picture data
+}
 
 ; ---- GETBIT: the next bit into the carry (changes A) ---------------------------
 ; Used inline in the fast paths (a JSR/RTS pair would cost 12 cycles per bit).
@@ -201,17 +222,24 @@ wp      = ZP + 16       ; 2: sound: write pointer into the ring (low byte 0, Y =
         !word basic_end
         !word 2026
         !byte $9e
+!if PETSCII {
+        !text "5120"            ; the screens and colour buffers use $0400-$13cf
+} else {
         !text "2061"
+}
         !byte 0
 basic_end:
         !word 0
+!if PETSCII {
+        !fill $1400 - *, 0
+}
 
 
 ; =============================================================================
 ; STEP 3 - INITIALISATION
 ; =============================================================================
 
-start:                                  ; = $080d
+start:                                  ; = $080d (PETSCII: $1400)
         sei
         lda #$2f
         sta $00                         ; processor port: the usual directions
@@ -247,7 +275,11 @@ start:                                  ; = $080d
 
 ; ---- 3.2  Clear both screens with symbol 0 ----------------------------------
         ldx #0
+!if PETSCII {
+        lda #$20                        ; space
+} else {
         lda symtab
+}
 -       sta SCREEN_A,x
         sta SCREEN_A+$100,x
         sta SCREEN_A+$200,x
@@ -272,8 +304,26 @@ start:                                  ; = $080d
         inc cp+1
         bne -                           ; up to $ffff
 } else {
+!if PETSCII {
+; ---- 3.3  Colour buffers and colour RAM: black ------------------------------------
+        lda #0
+-       sta SCREEN_A+COLBUF,x
+        sta SCREEN_A+COLBUF+$100,x
+        sta SCREEN_A+COLBUF+$200,x
+        sta SCREEN_A+COLBUF+$2e8,x
+        sta SCREEN_B+COLBUF,x
+        sta SCREEN_B+COLBUF+$100,x
+        sta SCREEN_B+COLBUF+$200,x
+        sta SCREEN_B+COLBUF+$2e8,x
+        inx
+        bne -
+}
 ; ---- 3.3  Colour RAM: the colour of the filled characters ---------------------
+!if PETSCII {
+        lda #0
+} else {
         lda #1                          ; white
+}
 -       sta $d800,x
         sta $d900,x
         sta $da00,x
@@ -293,6 +343,9 @@ start:                                  ; = $080d
         sta hold
         sta ticks
         sta debt
+        sta ncur                        ; empty change lists
+        sta fullcur
+        sta cbase
         lda #VSYNC_HZ - FPS             ; the first frame is shown at once
         sta acc
         jsr rewind                      ; read pointer = first data byte
@@ -310,8 +363,8 @@ start:                                  ; = $080d
         lda #0
         sta started
 !if AUDIO {
-        jsr sound_init                  ; STEP 11; the interrupts start later
-}                                       ; with the record START
+        jsr sound_init                  ; STEP 11; the sound starts with the clock
+}
         cli                             ; (the raster interrupt is not on yet)
 
 
@@ -319,52 +372,33 @@ start:                                  ; = $080d
 ; STEP 4 - THE MAIN LOOP
 ; =============================================================================
 !zone mainloop
-!if AUDIO {
-; With sound the data is a sequence of records (STEP 11): frames, sample
-; blocks, START and END. A frame waits for the hidden screen, a sample block
-; for space in the ring buffer - that keeps picture and sound in step.
 mainloop:
-        jsr getbyte                     ; the record type
-        cmp #REC_AUDIO
-        bne +
-        jsr samples                     ; STEP 11
-        jmp mainloop
-+       cmp #REC_FRAME
-        beq nextframe
-        cmp #REC_START
-        bne +
-        jsr sound_start                 ; STEP 11: raster IRQ and sample NMI on
-        jmp mainloop
-+       jmp the_end                     ; REC_END
-nextframe:
-} else {
-mainloop:
-}
 -       lda ready                       ; wait until the hidden screen is free
         bne -
         lda shown                       ; hidden screen = destination
         bne +
+        lda #<((SCREEN_A - SCREEN_B) >> 8) ; sdelta: visible - hidden (high bytes)
+        sta sdelta
         lda #>SCREEN_B
         bne ++
-+       lda #>SCREEN_A
++       lda #<((SCREEN_B - SCREEN_A) >> 8)
+        sta sdelta
+        lda #>SCREEN_A
 ++      sta dst+1
         lda #0
         sta dst
         jsr frame                       ; decrunch one frame (C = 1: END)
         bcs .end
-!if AUDIO {
-        lda #$80                        ; frames end on a byte boundary:
-        sta bitbuf                      ; drop the rest of the bit buffer
-}
         lda #1
         sta ready                       ; the interrupt may show it now
-!if AUDIO = 0 {
-        lda started                     ; the clock starts when the first
-        bne +                           ; frame is ready
+        lda started                     ; the clock (and the sound) start
+        bne +                           ; when the first frame is ready
+!if AUDIO {
+        jsr sound_start
+} else {
         jsr irq_on
-+
 }
-        jmp mainloop
++       jmp mainloop
 .end:   jmp the_end                     ; STEP 8
 
 
@@ -374,6 +408,7 @@ mainloop:
 ; In:  dst = first cell of the hidden screen.
 ; Out: carry clear = a frame was drawn (its extra ticks in "nextextra"),
 ;      carry set   = END of the film.
+!if FORMAT = 0 {
 !zone frame
 frame:
         jsr gamma                       ; header v
@@ -398,6 +433,15 @@ frame:
         lda dst+1
         adc #>CELLS
         sta endp+1
+!if PETSCII {
+        lda #<COLBUF                    ; where the colours of this frame start
+        sta colstart
+        lda dst+1
+        clc
+        adc #>COLBUF
+        sta colstart+1
+}
+        jsr replay                      ; hidden screen := the last frame (6.7)
         lda #CTX_OTHER
         sta ctx
 
@@ -408,7 +452,10 @@ frame:
         lda dst+1
         cmp endp+1
         bne +
-        clc                             ; 1000 cells drawn
+        lda sopen                       ; 1000 cells drawn
+        beq .fdone
+        jsr span_close
+.fdone: clc
         rts
 
 ; ---- 5.2  Which token? The prefix depends on the token before ------------------
@@ -435,6 +482,10 @@ frame:
 ; length = ((gamma - 1) << k  OR  k bits) + 1
 .prev:  lda #CTX_PREV
         sta ctx
+        lda sopen                       ; the stretch of new cells ends here
+        beq +
+        jsr span_close
++
         jsr gamma
         lda num                         ; num - 1
         bne +
@@ -454,25 +505,144 @@ frame:
         inc num                         ; + 1
         bne +
         inc num+1
-+       lda num
-        sta len
-        lda num+1
-        sta len+1
-        lda dst                         ; same cell on the visible screen
-        sta cp
++       clc                             ; the hidden screen already holds the
+        lda dst                         ; last frame (6.7): just move on
+        adc num
+        sta dst
         lda dst+1
-        eor #SCR_XOR
-        sta cp+1
-        jsr copy
+        adc num+1
+        sta dst+1
         jmp .token
 
 ; ---- 5.4  LIT: n new cells ------------------------------------------------------
-; Every cell: LIT_BITS bits = an index into symtab, the screen byte. The loop
-; is unrolled and writes with (dst),Y; dst moves on at the end.
+!if PETSCII {
+; PETSCII: a run lies either in the characters (one byte each) or in the
+; colours (two per byte); the cruncher never lets a run cross the border.
+; After a run that ends at the border any token may follow.
+.lit:   lda #CTX_LIT
+        sta ctx
+        jsr gamma                       ; n
+        lda sopen
+        bne +
+        jsr span_open
++       lda num
+        sta cnt
+        lda num+1
+        sta cnt+1
+        ldy #0
+        lda dst+1                       ; dst below the colour buffer?
+        cmp colstart+1
+        bcc .chars
+        bne .litloop
+        lda dst
+        cmp colstart
+        bcs .litloop
+.chars: jsr getbyte                     ; a character: the byte itself
+        sta (dst),y
+        iny
+        bne +
+        inc dst+1
++       lda cnt
+        bne +
+        dec cnt+1
++       dec cnt
+        lda cnt
+        ora cnt+1
+        bne .chars
+        jmp .litend
+.litloop:                               ; colours: two per byte
+        jsr getbyte
+        sta tmp
+        lsr
+        lsr
+        lsr
+        lsr
+        sta (dst),y
+        iny
+        bne +
+        inc dst+1
++       lda cnt
+        bne +
+        dec cnt+1
++       dec cnt
+        lda cnt
+        ora cnt+1
+        beq .litend
+        lda tmp
+        and #$0f
+        sta (dst),y
+        iny
+        bne +
+        inc dst+1
++       lda cnt
+        bne +
+        dec cnt+1
++       dec cnt
+        lda cnt
+        ora cnt+1
+        bne .litloop
+} else {
+!if LIT_BITS = 4 {
+; Quarter blocks and colour: the cells are stored as whole bytes in the data,
+; two per byte (high nibble first; an odd run leaves the low nibble unused).
+; Reading bytes is about three times as fast as reading 4 single bits.
+.lit:   lda #CTX_LIT
+        sta ctx
+        jsr gamma                       ; n
+        lda sopen
+        bne +
+        jsr span_open
++
+        lda num
+        sta cnt
+        lda num+1
+        sta cnt+1
+        ldy #0
+.litloop:
+        jsr getbyte
+        sta tmp
+        lsr
+        lsr
+        lsr
+        lsr
+        tax
+        lda symtab,x                    ; high nibble: first cell
+        sta (dst),y
+        iny
+        bne +
+        inc dst+1
++       lda cnt                         ; cnt - 1
+        bne +
+        dec cnt+1
++       dec cnt
+        lda cnt
+        ora cnt+1
+        beq .litend
+        lda tmp
+        and #$0f
+        tax
+        lda symtab,x                    ; low nibble: second cell
+        sta (dst),y
+        iny
+        bne +
+        inc dst+1
++       lda cnt
+        bne +
+        dec cnt+1
++       dec cnt
+        lda cnt
+        ora cnt+1
+        bne .litloop
+} else {
+; Black/white (1 bit) and grey (3 bits): the cells are read bit by bit;
+; every value is an index into symtab, the screen byte.
 .lit:   lda #CTX_LIT
         sta ctx
         jsr gamma
-        ldx num                         ; 16-bit counter: X = low byte,
+        lda sopen
+        bne +
+        jsr span_open
++       ldx num                         ; 16-bit counter: X = low byte,
         beq +                           ; cnt+1 = high byte (+1 if low <> 0)
         inc num+1
 +       lda num+1
@@ -497,13 +667,28 @@ frame:
         bne .litloop
         dec cnt+1
         bne .litloop
+}
+}
+.litend:
         tya                             ; dst += the cells of the last page
         clc
         adc dst
         sta dst
         bcc +
         inc dst+1
-+       jmp .token
++
+!if PETSCII {
+        lda dst                         ; a run up to the first colour: any
+        cmp colstart                    ; token may follow (as at the start)
+        bne +
+        lda dst+1
+        cmp colstart+1
+        bne +
+        lda #CTX_OTHER
+        sta ctx
++
+}
+        jmp .token
 
 ; ---- 5.5  MATCH: copy from this frame, o cells back --------------------------
 .match: lda #CTX_OTHER
@@ -521,7 +706,10 @@ frame:
         sta len
         lda num+1
         sta len+1
-        jsr copy
+        lda sopen                       ; a stretch of new cells starts?
+        bne +
+        jsr span_open
++       jsr copy
         jmp .token
 
 ; ---- 5.6  MOVE: copy from the previous frame, d cells away -------------------
@@ -531,7 +719,8 @@ frame:
         lda dst                         ; cp = same cell on the visible screen
         sta cp
         lda dst+1
-        eor #SCR_XOR
+        clc
+        adc sdelta
         sta cp+1
         lda num
         lsr                             ; z / 2, carry = z odd
@@ -555,9 +744,186 @@ frame:
         sta len
         lda num+1
         sta len+1
-        jsr copy
+        lda sopen                       ; a stretch of new cells starts?
+        bne +
+        jsr span_open
++       jsr copy
         jmp .token
 
+
+} else {
+!zone frame
+; ---- the nibble packer's frames (format v3 / v4) --------------------------------
+; The rows are decoded exactly like in the ANIM8OR nibble players. HOLD and
+; LOOP come after the frame they belong to: after END the player looks
+; ahead (and goes back if the next frame starts there).
+CMD_SAME  = $b
+CMD_COPY  = $c
+CMD_REP   = $d
+CMD_HOLD  = $e
+CMD_END   = $f
+!if MODE = MODE_BW {
+CHR_BLACK = $20
+CHR_WHITE = $a0
+} else {
+CHR_EMPTY = $60
+CHR_FULL  = $a0
+}
+frame:  lda eod                         ; LOOP came after the last frame
+        beq +
+        lda #0
+        sta eod
+        sec                             ; END of the film
+        rts
++       lda #0
+        sta nextextra
+        lda dst+1
+        eor #SCR_XOR
+        sta vis_hi                      ; the visible screen (previous frame)
+.row:   ldy #0
+        jsr getnib
+        cmp #$e
+        bcc .first                      ; 0..D: the first run
+        beq .first_e
+        jsr getnib
+        cmp #CMD_SAME
+        bcc .first_f
+        jmp .command
+.first_e:
+        jsr getnib
+        clc
+        adc #14
+        jmp .first
+.first_f:
+        adc #30                         ; (carry is clear)
+.first: tax
+!if MODE = MODE_BW {
+        lda #CHR_BLACK                  ; the first run is black
+        jsr fill
+.mid:   cpy #40
+        beq .rowdone
+        lda color                       ; then the colour toggles
+        eor #CHR_BLACK XOR CHR_WHITE
+        sta color
+        jsr getlen
+        tax
+        lda color
+        jsr fill
+        jmp .mid
+} else {
+        lda #CHR_EMPTY                  ; the first run is empty
+        jsr fill
+.item:  cpy #40
+        beq .rowdone
+        jsr getnib
+        tax
+        beq .empty                      ; 0: run of empty cells
+        cpx #15
+        beq .full                       ; F: run of full cells
+        lda symtab,x                    ; 1..E: one character
+        sta (dst),y
+        iny
+        jmp .item
+.empty: jsr getlen
+        tax
+        lda #CHR_EMPTY
+        jsr fill
+        jmp .item
+.full:  jsr getlen
+        tax
+        lda #CHR_FULL
+        jsr fill
+        jmp .item
+}
+.rowdone:
+        jsr nextrow
+        jmp .row
+
+.command:
+        cmp #CMD_END
+        bne +
+        jmp lookahead                   ; END: the frame is complete
++       cmp #CMD_HOLD
+        beq .hold
+        cmp #CMD_REP
+        beq .rep
+        cmp #CMD_COPY
+        beq .copy
+.same:  jsr getnib                      ; SAME n: n+1 rows of the previous frame
+        tax
+        inx
+-       lda dst
+        sta cp
+        lda dst+1
+        eor #SCR_XOR
+        sta cp+1
+        jsr copyrow
+        dex
+        bne -
+        jmp .row
+.rep:   jsr getnib                      ; REPEAT n: the row above, n+1 times
+        tax
+        inx
+-       sec
+        lda dst
+        sbc #40
+        sta cp
+        lda dst+1
+        sbc #0
+        sta cp+1
+        jsr copyrow
+        dex
+        bne -
+        jmp .row
+.copy:  jsr nbyte                       ; COPY x: row x of the previous frame
+        tax
+        lda rowlo,x
+        sta cp
+        lda rowhi,x
+        clc
+        adc vis_hi
+        sta cp+1
+        jsr copyrow
+        jmp .row
+.hold:  jsr nbyte                       ; HOLD at the start of a frame (more than
+        beq .loop                       ; 255 equal frames): the frame on screen
+        sei                             ; stays longer
+        clc
+        adc hold
+        bcc +
+        lda #255
++       sta hold
+        cli
+        jmp .row
+.loop:  sec                             ; LOOP: END of the film
+        rts
+
+; ---- after END: HOLD x makes this frame longer, LOOP ends the film -------------
+lookahead:
+        jsr nsave
+        jsr getnib
+        cmp #$f
+        bne .back
+        jsr getnib
+        cmp #CMD_HOLD
+        bne .back
+        jsr nbyte
+        beq .eod
+        clc
+        adc nextextra
+        bcc +
+        lda #255
++       sta nextextra
+        jmp lookahead
+.eod:   lda #1                          ; LOOP: this was the last frame
+        sta eod
+        clc
+        rts
+.back:  jsr nrestore                    ; no command: the next frame starts here
+        clc
+        rts
+
+}
 
 ; =============================================================================
 ; STEP 6 - BIT READER, NUMBERS, COPY
@@ -566,6 +932,7 @@ frame:
 ; ---- 6.1  refill: the bit buffer is empty - fetch the next byte -------------
 ; Called by the GETBIT macro. Returns the first bit of the new byte in the
 ; carry. Changes A only.
+!if FORMAT = 0 {
 !zone refill
 refill:
         jsr getbyte
@@ -573,6 +940,7 @@ refill:
         rol                             ; carry = top bit, marker into bit 0
         sta bitbuf
         rts
+}
 
 ; ---- 6.2  getbyte: the next data byte in A. Changes A only. -------------------
 ; EasyFlash: the data is read from the cartridge ROM at $8000-$bfff; at
@@ -611,8 +979,14 @@ rewind: lda #<DATA_ADDR
 }
         lda #$80                        ; empty bit buffer (marker only)
         sta bitbuf
+!if FORMAT = 1 {
+        lda #0
+        sta phase                       ; nibbles: start with a high nibble
+        sta eod
+}
         rts
 
+!if FORMAT = 0 {
 ; ---- 6.4  bits: X bits (0..7) as a number in A. X = 0 at the end. ------------
 !zone bits
 bits:   lda #0
@@ -671,6 +1045,104 @@ copy:   ldy #0
 .done:  rts
 
 
+} else {
+; ---- 6.4  nibbles (nibble format) ----------------------------------------------
+!zone getnib
+getnib: lda phase                       ; the next nibble in A (X, Y kept)
+        bne .low
+        jsr getbyte
+        sta nbuf
+        lda #1
+        sta phase
+        lda nbuf
+        lsr
+        lsr
+        lsr
+        lsr
+        rts
+.low:   lda #0
+        sta phase
+        lda nbuf
+        and #$0f
+        rts
+
+nbyte:  jsr getnib                      ; two nibbles -> a byte (Z = 0)
+        asl
+        asl
+        asl
+        asl
+        sta tmp
+        jsr getnib
+        ora tmp
+        rts
+
+getlen: jsr getnib                      ; a run length 1..40
+        cmp #$e
+        bcc .short
+        beq .e
+        jsr getnib
+        clc
+        adc #31
+        rts
+.e:     jsr getnib
+        clc
+        adc #15
+        rts
+.short: adc #1
+        rts
+
+fill:   sta color                       ; X cells with A, Y advances
+        cpx #0
+        beq +
+-       sta (dst),y
+        iny
+        dex
+        bne -
++       rts
+
+copyrow:
+        ldy #39                         ; 40 cells (cp) -> (dst), then dst += 40
+-       lda (cp),y
+        sta (dst),y
+        dey
+        bpl -
+nextrow:
+        clc
+        lda dst
+        adc #40
+        sta dst
+        bcc +
+        inc dst+1
++       rts
+
+nsave:  lda rdptr                       ; remember the read position
+        sta s_ptr
+        lda rdptr+1
+        sta s_ptr+1
+        lda bank
+        sta s_bank
+        lda phase
+        sta s_phase
+        lda nbuf
+        sta s_nbuf
+        rts
+
+nrestore:
+        lda s_ptr
+        sta rdptr
+        lda s_ptr+1
+        sta rdptr+1
+        lda s_phase
+        sta phase
+        lda s_nbuf
+        sta nbuf
+        lda s_bank
+        sta bank
+        sta EF_BANK
+        rts
+
+}
+
 ; =============================================================================
 ; STEP 7 - THE RASTER INTERRUPT (once per video frame, raster line 251)
 ; =============================================================================
@@ -721,6 +1193,9 @@ show:   lda shown
         tax
         lda d018tab,x
         sta $d018                       ; show the new frame
+!if PETSCII {
+        jsr colupd                      ; ... and its colours
+}
         lda #0
         sta ready
         ldx debt                        ; ticks already used up = debt - 1
@@ -742,15 +1217,249 @@ show:   lda shown
         jmp KERNAL_IRQ_EXIT
 
 
+
+!if BITMAP = 0 and PETSCII = 0 {
 !if * > $0c00 {
     !error "player main code too large: it overlaps screen B at $0c00"
+}
 }
 
 ; The rest (the end of the film, tables, variables) is not needed at full
 ; speed. In the text modes it goes behind screen B, at $1000; the animation
 ; data follows directly behind it.
-!if BITMAP = 0 {
+!if BITMAP = 0 and PETSCII = 0 {
         !fill $1000 - *, 0
+}
+
+!if FORMAT = 0 {
+; ---- 6.7  The change list ----------------------------------------------------
+; The hidden screen holds the frame before the last one. It differs from the
+; last frame only where the last frame wrote new cells (LIT, MATCH, MOVE).
+; Those stretches are noted while a frame is decrunched. Before
+; the next frame is drawn into the other screen, only they are copied over
+; (replay) - then the hidden screen equals the last frame and PREV costs
+; nothing. More than SPANS stretches: the whole screen is copied.
+!zone spans
+span_open:                              ; new cells from dst on
+        lda ncur
+        cmp #SPANS
+        bcs .over
+        adc cbase                       ; (carry is clear)
+        tax
+        lda dst
+        sta ss_lo,x
+        lda dst+1
+        sta ss_hi,x
+        lda #1
+        sta sopen
+        rts
+.over:  lda #1                          ; too many: copy everything next time
+        sta fullcur
+        sta sopen                       ; (no more stretches in this frame)
+        lda #SPANS
+        sta ncur
+        rts
+
+span_close:                             ; ... up to dst
+        lda #0
+        sta sopen
+        lda fullcur
+        bne +
+        lda ncur
+        clc
+        adc cbase
+        tax
+        lda dst
+        sta se_lo,x
+        lda dst+1
+        sta se_hi,x
+        inc ncur
++       rts
+
+replay:                                 ; dst = first cell of the hidden screen
+        lda ncur                        ; the list of the last frame ...
+        sta nprv
+        lda fullcur
+        sta fullprv
+        lda cbase
+        sta pbase
+        eor #SPANS                      ; ... and a new one for this frame
+        sta cbase
+        lda #0
+        sta ncur
+        sta fullcur
+        sta sopen
+        lda dst+1
+        sta hbase
+        clc
+        adc sdelta
+        sta vbase
+        lda fullprv
+        beq .spans
+        lda #0                          ; copy the whole screen
+        sta cp
+        lda vbase
+        sta cp+1
+        lda #<CELLS
+        sta len
+        lda #>CELLS
+        sta len+1
+        jsr copy
+        jmp .done
+.spans: lda pbase
+        tax
+        clc
+        adc nprv
+        sta tmp2                        ; X runs up to here
+.next:  cpx tmp2
+        beq .done
+        lda ss_lo,x                     ; one stretch: the addresses are in the
+        sta cp                          ; screen that is visible now
+        sta dst
+        lda ss_hi,x
+        sta cp+1
+        sec                             ; the same cells on the hidden screen
+        sbc sdelta
+        sta dst+1
+        sec
+        lda se_lo,x
+        sbc ss_lo,x
+        sta len
+        lda se_hi,x
+        sbc ss_hi,x
+        sta len+1
+        stx tmp3
+        jsr copy
+        ldx tmp3
+        inx
+        jmp .next
+.done:  lda #0
+        sta dst
+        lda hbase
+        sta dst+1
+        rts
+
+}
+
+!if PETSCII {
+; ---- 7.1  colupd: the colours of the frame just switched on -> colour RAM -----
+; Called by the interrupt right after the switch (raster line 251, below the
+; picture). Only the stretches of new cells of the frame (6.7) that lie in
+; its colour buffer are copied, from the top down - ahead of the raster beam,
+; which starts the next picture at line 51. Too many stretches: everything.
+!zone colupd
+colupd: lda #<COLBUF
+        sta icol
+        lda hbase                       ; the colour buffer of the shown screen
+        clc
+        adc #>COLBUF
+        sta icol+1
+        lda fullcur
+        beq .spans
+        lda icol                        ; the four sources of the full copy
+        sta icsrc0
+        clc
+        adc #250
+        sta icsrc1
+        lda icol+1
+        sta icsrc0+1
+        adc #0
+        sta icsrc1+1
+        lda icsrc1
+        clc
+        adc #250
+        sta icsrc2
+        lda icsrc1+1
+        adc #0
+        sta icsrc2+1
+        lda icsrc2
+        clc
+        adc #250
+        sta icsrc3
+        lda icsrc2+1
+        adc #0
+        sta icsrc3+1
+        ldx #0                          ; all 1000 colours, 4 x 250
+.all:
+icsrc0 = * + 1
+        lda $ffff,x
+        sta $d800,x
+icsrc1 = * + 1
+        lda $ffff,x
+        sta $d800+250,x
+icsrc2 = * + 1
+        lda $ffff,x
+        sta $d800+500,x
+icsrc3 = * + 1
+        lda $ffff,x
+        sta $d800+750,x
+        inx
+        cpx #250
+        bne .all
+        rts
+.spans: lda cbase
+        tax
+        clc
+        adc ncur
+        sta iend
+.next:  cpx iend
+        beq .done
+        ; clip the stretch to the colour buffer: start = max(s, icol)
+        lda se_hi,x                     ; the stretch ends before the colours?
+        cmp icol+1
+        bcc .skip
+        bne +
+        lda se_lo,x
+        cmp icol
+        bcc .skip
+        beq .skip
++       lda ss_lo,x
+        sta ip
+        lda ss_hi,x
+        sta ip+1
+        cmp icol+1                      ; start below the colours: from icol
+        bcc .clip
+        bne .ok
+        lda ip
+        cmp icol
+        bcs .ok
+.clip:  lda icol
+        sta ip
+        lda icol+1
+        sta ip+1
+.ok:    sec                             ; length = end - start
+        lda se_lo,x
+        sbc ip
+        sta ilen
+        lda se_hi,x
+        sbc ip+1
+        sta ilen+1
+        sec                             ; colour RAM address = $d800 + start - icol
+        lda ip
+        sbc icol
+        sta iq
+        lda ip+1
+        sbc icol+1
+        clc
+        adc #$d8
+        sta iq+1
+        ldy #0
+-       lda (ip),y
+        sta (iq),y
+        iny
+        bne +
+        inc ip+1
+        inc iq+1
++       lda ilen
+        bne +
+        dec ilen+1
++       dec ilen
+        lda ilen
+        ora ilen+1
+        bne -
+.skip:  inx
+        jmp .next
+.done:  rts
 }
 
 ; =============================================================================
@@ -775,7 +1484,7 @@ the_end:
 -       cmp ticks
         beq -
 !if AUDIO {
-        jsr sound_end                   ; STEP 11: play the rest, then silence
+        jsr sound_end                   ; STEP 11: silence
         lda endmode
         bne +
         jmp start                       ; endless: everything again
@@ -871,6 +1580,9 @@ symtab: !byte 0, 11, 12, 15, 1          ; black, dark grey, grey, light grey, wh
 !if MODE = MODE_COLOUR {
 symtab: !byte 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15
 }
+!if PETSCII {
+symtab: !byte $20                       ; (not used: characters and colours are raw)
+}
 
 ready:     !byte 0      ; 1 = a finished frame waits in the hidden screen
 shown:     !byte 0      ; 0 = screen A visible, 1 = screen B visible
@@ -880,10 +1592,38 @@ nextextra: !byte 0      ; extra ticks of the frame in the hidden screen
 ticks:     !byte 0      ; counts every animation tick
 endmode:   !byte END_MODE ; 0 = start again, 1 = ask PLAY AGAIN? (Y/N)
 started:   !byte 0      ; 1 = the raster interrupt (the clock) runs
-debt:      !byte 0      ; ticks that were due while the next frame was not ready
-!if TARGET = TARGET_EF {
-bank:      !byte 0      ; EasyFlash bank of the read pointer
+!if FORMAT = 1 {
+phase:     !byte 0      ; nibble format: 0 = next nibble is a high nibble
+nbuf:      !byte 0      ;   the current byte
+color:     !byte 0      ;   screen code of the current run
+vis_hi:    !byte 0      ;   high byte of the visible screen
+eod:       !byte 0      ;   1 = LOOP came after the last frame
+s_ptr:     !word 0      ;   saved read position (look ahead)
+s_bank:    !byte 0
+s_phase:   !byte 0
+s_nbuf:    !byte 0
+rowlo:     !for i, 0, 24 { !byte <(i*40) }
+rowhi:     !for i, 0, 24 { !byte >(i*40) }
 }
+sopen:     !byte 0      ; 1 = a stretch of new cells is open
+ncur:      !byte 0      ; change list (6.7): stretches of the frame being drawn
+nprv:      !byte 0      ;   ... and of the last frame
+fullcur:   !byte 0      ;   1 = too many stretches: copy the whole screen
+fullprv:   !byte 0
+cbase:     !byte 0      ;   0 / SPANS: which half of the arrays is used
+pbase:     !byte 0
+hbase:     !byte 0      ; high byte of the hidden screen
+vbase:     !byte 0      ; high byte of the visible screen
+sdelta:    !byte 0      ; visible - hidden screen (high bytes)
+!if PETSCII {
+colstart:  !word 0      ; first colour cell of the hidden screen
+iend:      !byte 0      ; colupd (in the interrupt)
+}
+ss_lo:     !fill 2 * SPANS, 0   ; start and end of each stretch (cell numbers)
+ss_hi:     !fill 2 * SPANS, 0
+se_lo:     !fill 2 * SPANS, 0
+se_hi:     !fill 2 * SPANS, 0
+debt:      !byte 0      ; ticks that were due while the next frame was not ready
 
 !if AUDIO {
 ; =============================================================================
@@ -891,19 +1631,24 @@ bank:      !byte 0      ; EasyFlash bank of the read pointer
 ; =============================================================================
 ; All three voices output a constant level (test bit + pulse waveform, gate
 ; on, sustain 15). The master volume ($d418 bits 0-3) scales this level, so
-; writing a sample 0..15 to $d418 plays it - loud on the 6581 and the 8580.
-; Two samples are stored in one byte (high nibble first). The main loop
-; unpacks them into the ring buffer; a CIA 2 timer NMI plays one sample from
-; the ring per period (timer_lo/hi = cycles - 1).
+; writing a sample 0..15 to $d418 plays it - loud on the 6581, quieter but
+; clear on the 8580.
+;
+; The samples are in their own banks of the cartridge, two per byte (high
+; nibble first), from bank abank0 at $8000. A CIA 2 timer NMI plays them
+; directly from the cartridge: it switches to the sound bank, reads the byte,
+; writes one nibble to $d418 and switches back to the picture bank. Two NMI
+; routines take turns (high nibble, low nibble). The sound therefore never
+; waits for the picture - if a frame is late, only the picture catches up.
 !zone sound
 sound_init:
-        lda #<nmi
-        sta $0318
-        lda #>nmi
-        sta $0319
         lda #0
         sta $dd0e                       ; timer A stopped
+        lda #$7f
+        sta $dd0d
+        lda $dd0d
         ldx #$18
+        lda #0
 -       sta $d400,x                     ; SID silent
         dex
         bpl -
@@ -917,42 +1662,21 @@ sound_init:
         sta $d412
         lda #8                          ; the middle level (silence)
         sta $d418
-        ldx #0                          ; fill the ring with silence
-        lda #>RING
-        sta cp+1
-        lda #0
-        sta cp
-        lda #8
-        ldy #0
--       sta (cp),y
-        iny
-        bne -
-        inc cp+1
-        ldx cp+1
-        cpx #>RING_END
-        bne -
-        lda #<RING
-        sta nmird
-        sta wrlo
-        sta wp
-        lda #>RING
-        sta nmird+1
-        sta wp+1
-        ldx #0                          ; the nibble tables
--       txa
-        lsr
-        lsr
-        lsr
-        lsr
-        sta hinib,x
-        txa
-        and #$0f
-        sta lonib,x
-        inx
-        bne -
+        lda abank0                      ; the first sample byte
+        sta abank
+        lda #$00
+        sta arp_hi
+        sta arp_lo
+        lda #$80
+        sta arp_hi+1
+        sta arp_lo+1
+        lda #<nmi_hi
+        sta $0318
+        lda #>nmi_hi
+        sta $0319
         rts
 
-; ---- START: raster interrupt and sample timer on (after the first frame) ----
+; ---- the clock and the sound start together (the first frame is ready) -----
 sound_start:
         sei
         lda timer_lo
@@ -967,67 +1691,8 @@ sound_start:
         cli
         rts
 
-; ---- AUDIO record: n bytes (0 = 256) = 2n samples into the ring --------------
-; Each byte is split with two tables (high / low nibble) and written with
-; (wp),Y; Y is the low byte of the write position, wp+1 its page.
-samples:
-        jsr getbyte
-        sta cnt
--       lda nmird+1                     ; wait for 3 free pages:
-        sec                             ; (read page - write page - 1) & 31
-        sbc wp+1
-        sec
-        sbc #1
-        and #RING_PAGES - 1
-        cmp #3
-        bcc -
-        ldy wrlo
-.next:  jsr getbyte
-        tax
-        lda hinib,x
-        sta (wp),y
-        iny
-        lda lonib,x
-        sta (wp),y
-        iny
-        bne +
-        inc wp+1                        ; next page of the ring
-        lda wp+1
-        cmp #>RING_END
-        bne +
-        lda #>RING
-        sta wp+1
-+       dec cnt
-        bne .next
-        sty wrlo
-        rts
-
-; ---- the NMI: one sample per timer period -------------------------------------
-; The KERNAL's NMI entry ($fe43: SEI, JMP ($0318)) brings us here.
-nmi:    pha
-nmird = * + 1
-        lda RING                        ; (address changed by the code)
-        sta $d418
-        inc nmird
-        bne +
-        inc nmird+1
-        lda nmird+1
-        cmp #>RING_END
-        bne +
-        lda #>RING
-        sta nmird+1
-+       lda $dd0d                       ; acknowledge the timer
-        pla
-        rti
-
-; ---- end of the film: wait until the ring is played, then silence -----------
+; ---- end of the film: silence ---------------------------------------------------
 sound_end:
--       lda nmird                       ; the NMI has reached the write pointer?
-        cmp wrlo
-        bne -
-        lda nmird+1
-        cmp wp+1
-        bne -
         lda #$7f
         sta $dd0d                       ; no more NMIs
         lda $dd0d
@@ -1040,9 +1705,74 @@ sound_end:
         sta $d418
         rts
 
-wrlo:      !byte 0      ; low byte of the ring write position
+; ---- the two NMI routines (one page: only the low byte of $0318 changes) ----
+; The KERNAL's NMI entry ($fe43: SEI, JMP ($0318)) brings us here.
+!align 255, 0
+nmi_hi: pha
+        lda abank                       ; the sound bank
+        sta EF_BANK
+arp_hi = * + 1
+        lda $8000                       ; (address changed by the code)
+        lsr
+        lsr
+        lsr
+        lsr
+        sta $d418                       ; play the high nibble
+        lda bank                        ; back to the picture bank
+        sta EF_BANK
+        lda #<nmi_lo                    ; next time: the low nibble
+        sta $0318
+        lda $dd0d                       ; acknowledge the timer
+        pla
+        rti
+
+nmi_lo: pha
+        lda abank
+        sta EF_BANK
+arp_lo = * + 1
+        lda $8000
+        and #$0f
+        sta $d418                       ; play the low nibble
+        inc arp_hi                      ; next byte
+        inc arp_lo
+        beq .page
+.back:  lda bank
+        sta EF_BANK
+        lda #<nmi_hi
+        sta $0318
+        lda $dd0d
+        pla
+        rti
+.page:  inc arp_hi+1                    ; next page ...
+        inc arp_lo+1
+        lda arp_lo+1
+        cmp #$c0
+        bne +
+        lda #$80                        ; ... next bank
+        sta arp_hi+1
+        sta arp_lo+1
+        inc abank
++       lda abank                       ; the end of the sound?
+        cmp aend_bank
+        bne .back
+        lda arp_lo+1
+        cmp aend_hi
+        bne .back
+        lda #$7f                        ; yes: no more NMIs
+        sta $dd0d
+        lda #8
+        sta $d418
+        jmp .back
+nmi_end:
+!if >nmi_hi != >nmi_end {
+    !error "the NMI routines must be in one page"
+}
+
 timer_lo:  !byte <(@TIMER@ - 1) ; sample period in CPU cycles, minus 1
 timer_hi:  !byte >(@TIMER@ - 1)
+abank0:    !byte @ABANK@          ; the first bank of the sound
+aend_bank: !byte @AENDBANK@          ; the page behind the last sample:
+aend_hi:   !byte @AENDHI@        ;   bank and high byte of the address
 }
 
 player_end:                             ; (the EasyFlash start code copies the

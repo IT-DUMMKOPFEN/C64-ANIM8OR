@@ -240,3 +240,67 @@ def _load_video(path: str, progress: ProgressFn, cancel: CancelFn) -> SourceClip
     if progress:
         progress(1.0)
     return clip
+
+
+# ---------------------------------------------------------------------------
+# full resolution (320 x 200) for PETSCII
+# ---------------------------------------------------------------------------
+
+FULL_W, FULL_H = 320, 200
+
+
+def fit_full(img: Image.Image) -> np.ndarray:
+    """The same area as fit_to_c64, at 320 x 200 pixels: (200, 320, 3) uint8."""
+    from .imageproc import crop_box_4_3
+    img = img.convert("RGB")
+    w, h = img.size
+    mode = geometry_mode(w, h)
+    if mode == "native":
+        canvas = Image.new("RGB", (40, 25), (0, 0, 0))
+        canvas.paste(img, ((40 - w) // 2, (25 - h) // 2))
+        return np.asarray(canvas.resize((FULL_W, FULL_H), Image.NEAREST), np.uint8)
+    if mode == "crop":
+        img = img.crop(crop_box_4_3(w, h))
+    return np.asarray(img.resize((FULL_W, FULL_H), Image.BOX), np.uint8)
+
+
+def full_frames(clip: SourceClip, needed, cancel: CancelFn = None):
+    """Yield (kept-frame index, (200, 320, 3) picture) for the sorted indices in
+    `needed`, reading the file again (the import keeps only small pictures)."""
+    want = sorted(set(int(i) for i in needed))
+    if not want:
+        return
+    if clip.kind == "GIF":
+        with Image.open(clip.path) as im:
+            for i in want:
+                _check_cancel(cancel)
+                im.seek(i)
+                yield i, fit_full(im.convert("RGB"))
+        return
+    import av
+    starts = clip.starts
+    pos = 0
+    with av.open(clip.path) as container:
+        stream = container.streams.video[0]
+        stream.thread_type = "AUTO"
+        rate = float(stream.average_rate or stream.guessed_rate or 25)
+        t0 = None
+        count = 0
+        for frame in container.decode(stream):
+            _check_cancel(cancel)
+            t = frame.time
+            if t is None:
+                t = count / rate
+            if t0 is None:
+                t0 = t
+            t -= t0
+            count += 1
+            i = want[pos]
+            if abs(t - starts[i]) < 1e-6 or t > starts[i] + 1e-6:
+                if abs(t - starts[i]) < 1e-6:
+                    yield i, fit_full(frame.to_image())
+                    pos += 1
+                else:                         # (should not happen) skip it
+                    pos += 1
+                if pos >= len(want):
+                    return

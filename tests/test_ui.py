@@ -40,6 +40,7 @@ class UiTest(unittest.TestCase):
         w.set_colours("bw")
         w.set_quality("full")
         w.ask_cb.setChecked(False)
+        w.steady_combo.setCurrentIndex(0)
         w.resize(1360, 860)
         w.show()
         self.app.processEvents()
@@ -191,10 +192,14 @@ class UiTest(unittest.TestCase):
         w.open_file(str(DATA / "clip_16x9.mp4"))
         self.assertFalse(w.sound_combo.isEnabled())
         w.set_target("easyflash")
-        self.assertEqual(w.packer(), "acx")                   # the cartridge needs ACX
-        self.assertFalse(w.packer_combo.model().item(0).isEnabled())
-        self.assertTrue(w.ask_cb.isChecked())
+        self.assertEqual(w.packer(), "nibble")                # both packers on the cartridge
+        self.assertTrue(w.packer_combo.model().item(0).isEnabled())
+        self.assertTrue(w.ask_cb.isEnabled())
         self.assertEqual(w.result.limit, easyflash.DATA_LIMIT)
+        with tempfile.TemporaryDirectory() as d:
+            files = w.export_to(Path(d), "nib")             # the nibble packer on EasyFlash
+            self.assertEqual(files.crt.read_bytes()[:16], b"C64 CARTRIDGE   ")
+        w.set_packer("acx")
         self.assertIn("CRT", w.export_btn.text())
         self.assertIn("EasyFlash", w.mem_info.text())
         w.set_colours("colour")
@@ -208,6 +213,26 @@ class UiTest(unittest.TestCase):
         w.set_target("prg")
         self.assertEqual(w.sound(), "off")
         self.assertEqual(w.result.settings.target, "prg")
+        w.close()
+
+    @unittest.skipUnless(have_module("av"), "PyAV not installed")
+    def test_petscii_and_flicker_filter(self):
+        from anim8or.core import cruncher
+        w = self.make_window()
+        w.open_file(str(DATA / "clip_16x9.mp4"))
+        self.assertFalse(w.stability_spin.isVisibleTo(w))
+        w.set_packer("acx")
+        w.set_colours("petscii")
+        self.assertTrue(w.stability_spin.isVisibleTo(w))
+        r = w.result
+        self.assertEqual(r.settings.colours, "petscii")
+        self.assertEqual(len(cruncher.decode(r.data, "petscii")[0][0]), 2000)
+        w.frame_slider.setValue(r.frames // 2)
+        self.shot(w, "14_petscii")
+        size = r.size
+        w.steady_combo.setCurrentIndex(2)                       # a change must last 3 frames
+        self.assertEqual(w.result.settings.steady, 3)
+        self.assertLessEqual(w.result.size, size)
         w.close()
 
     def test_memory_warning_and_fit(self):

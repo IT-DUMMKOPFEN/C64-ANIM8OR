@@ -29,10 +29,12 @@ LOAD_ADDRESS = 0x0801
 
 PLAYER_FILES = {"full": "player", "quarter": "player_quarter",
                 "acx_bw": "player_acx_bw", "acx_quarter": "player_acx_quarter",
-                "acx_grey": "player_acx_grey", "acx_colour": "player_acx_colour"}
+                "acx_grey": "player_acx_grey", "acx_colour": "player_acx_colour",
+                "acx_petscii": "player_acx_petscii"}
 # where the data must end for each player
 DATA_ENDS = {"full": DATA_START + DATA_LIMIT, "quarter": DATA_START + DATA_LIMIT,
-             "acx_bw": 0xD000, "acx_quarter": 0xD000, "acx_grey": 0xC000, "acx_colour": 0xC000}
+             "acx_bw": 0xD000, "acx_quarter": 0xD000, "acx_grey": 0xC000, "acx_colour": 0xC000,
+             "acx_petscii": 0xD000}
 
 
 def player_key(quarter: bool = False, crunch_mode: str | None = None) -> str:

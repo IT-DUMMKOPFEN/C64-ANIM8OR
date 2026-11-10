@@ -162,7 +162,7 @@ tramp:
         lda $fe
         cmp #>player_end
         bne -
-        jmp $080d                       ; start the player
+        jmp start                       ; start the player
 nmi_rti:
         rti
 }
