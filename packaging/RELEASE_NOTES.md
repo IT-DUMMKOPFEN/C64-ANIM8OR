@@ -49,6 +49,20 @@ app and choose *Open*, or allow it in *System Settings › Privacy & Security*.
 - **Two more packers**: DELTA (TURBO against the last frame, with runs:
   about 30 % smaller, still fast) and DELTA + Huffman (nibble code: about
   half of TURBO, nearly ACX size, decodes faster than ACX)
+- **PETSCII in 2 colours with shading**: the look of classic PETSCII art -
+  one character colour on one background, grey areas drawn with characters of
+  the right density (checkerboards, letters, signs). Colour presets (C64 start
+  screen: light blue on blue, green on black, black on white) and a selectable
+  border colour.
+- **Picture and sound stay together** (EasyFlash): PETSCII lost raster ticks
+  while writing the colours (160 ms and more behind the sound) - fixed; and if
+  the C64 is too slow for the chosen frame rate with sound, the app lowers it
+  for the whole film and says so.
+- **Progress bar** with the time still to wait while the app calculates.
+- **Too large**: the bar shows the limit and by how many bytes and per cent the
+  film is too large, and what would fit.
+- Fixed: DELTA and HUFF could stop with "StopIteration" (quarter blocks,
+  PETSCII); the settings panel was cut off on the right.
 - **Disk version (.d64)**: one 1541 disk with about 164 KB for the film. The
   player sends a fast loader into the drive and streams the data into a 45 KB
   ring buffer while the film plays (about 1.1–1.4 KB/s). Black/white full or

@@ -290,10 +290,15 @@ start:                                  ; = $080d (PETSCII: $1400)
         lda #0
         sta $d01a                       ; no raster IRQ while we set up
 !if PETSCII {
+        lda bdcol                       ; the border colour (set by the app)
+        sta $d020
         lda bgcol                       ; the background colour (set by the app)
-}
-        sta $d020                       ; border and background
         sta $d021
+} else {
+        sta $d020                       ; border and background black
+        sta $d021
+}
+        lda #0
         sta $d015                       ; no sprites
 
 ; ---- 3.1  VIC bank and display mode ---------------------------------------------
@@ -2204,7 +2209,8 @@ symtab: !byte 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15
 }
 !if PETSCII {
 symtab: !byte $20                       ; (not used: characters and colours are raw)
-bgcol:  !byte @BGCOL@                         ; background and border (set by the app)
+bgcol:  !byte @BGCOL@                         ; background (set by the app)
+bdcol:  !byte @BDCOL@                         ; border (set by the app)
 fgcol:  !byte @FGCOL@                         ; one colour: the characters (set by the app)
 }
 

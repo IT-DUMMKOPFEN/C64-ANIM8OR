@@ -11,13 +11,13 @@
   "fps_max": 25,
   "fps_patches": [
     {
-      "offset": 164,
-      "address": "$08a5",
+      "offset": 166,
+      "address": "$08a7",
       "kind": "vsync_minus_fps"
     },
     {
-      "offset": 739,
-      "address": "$0ae4",
+      "offset": 741,
+      "address": "$0ae6",
       "kind": "fps"
     },
     {

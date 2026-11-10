@@ -123,9 +123,11 @@ class Settings:
     sound: str = DEFAULT_SOUND            # "off", "4k", "6k", "8k" (EasyFlash only)
     fx: audio.SoundFx = field(default_factory=audio.SoundFx)   # how the sound is prepared
     petscii_set: str = "all"              # PETSCII: "all", "full", "text", "chars"
-    petscii_scheme: str = "colour"        # PETSCII: "colour", "grey", "mono"
+    petscii_scheme: str = "colour"        # PETSCII: "colour", "grey", "mono", "shade"
     fg: int = 5                           # PETSCII in one colour: the characters (green)
     bg: int = 0                           # PETSCII: the background (black)
+    border: int = -1                      # PETSCII: the border colour, -1 = like the
+                                          # characters (one colour) / the background
 
     def __post_init__(self):
         if self.packer not in PACKERS or self.colours not in COLOUR_MODES \
@@ -142,7 +144,8 @@ class Settings:
             raise ValueError("bad flicker filter")
         from . import petscii
         if self.petscii_set not in petscii.CHARSETS or self.petscii_scheme not in petscii.SCHEMES \
-                or not 0 <= self.fg <= 15 or not 0 <= self.bg <= 15:
+                or not 0 <= self.fg <= 15 or not 0 <= self.bg <= 15 \
+                or not -1 <= self.border <= 15:
             raise ValueError("bad PETSCII settings")
 
     @property
@@ -157,7 +160,7 @@ class Settings:
     @property
     def crunch_mode(self) -> str:
         """The cruncher mode: bw, quarter, grey or colour."""
-        if self.colours == "petscii" and self.petscii_scheme == "mono":
+        if self.colours == "petscii" and self.petscii_scheme in ("mono", "shade"):
             return "petscii_mono"
         if self.colours != "bw":
             return self.colours
@@ -174,7 +177,15 @@ class Settings:
         if self.colours != "petscii":
             return None
         from . import petscii
-        return {"lower": petscii.lower_set(self.petscii_set), "bg": self.bg, "fg": self.fg}
+        return {"lower": petscii.lower_set(self.petscii_set), "bg": self.bg, "fg": self.fg,
+                "border": self.border_colour}
+
+    @property
+    def border_colour(self) -> int:
+        """PETSCII: the colour of the border (0..15)."""
+        if self.border >= 0:
+            return self.border
+        return self.fg if self.petscii_scheme in ("mono", "shade") else self.bg
 
     @property
     def bitmap(self) -> bool:

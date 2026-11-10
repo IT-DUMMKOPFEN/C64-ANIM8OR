@@ -29,6 +29,14 @@ COLOUR SCHEMES: "colour" (any of the 16 colours per cell), "grey" (black,
 three greys, white) or "mono" (one colour, chosen by the user). The
 background colour can be chosen as well.
 
+"shade" (2 colours with shading): one character colour on one background,
+like the C64 start screen. The picture is first turned into brightness
+(dark = background, bright = character colour), and a character is chosen
+not only for its dots but for how bright it looks: the cost compares the
+dots, and the averages of 2 x 2, 4 x 4 and 8 x 8 dots (weighted more). So
+grey areas get dense or sparse characters (checkerboards, letters, signs),
+edges get matching shapes - the typical look of PETSCII art.
+
 The character shapes are those of the C64 character ROM (screen codes 0-255,
 128-255 reversed).
 """
@@ -47,7 +55,10 @@ CANDIDATES = 4
 BLANK = 32                         # space: no dots (the colour does not matter)
 
 CHARSETS = ("all", "full", "text", "chars")
-SCHEMES = ("colour", "grey", "mono")
+SCHEMES = ("colour", "grey", "mono", "shade")
+# "shade": the weights of the dots and of the averages over 2x2, 4x4 and 8x8
+# dots (per value, the averages are 0..1 like the dots)
+SHADE_WEIGHTS = (2.0, 3.0, 4.0, 10.0)
 GREYS = (0, 11, 12, 15, 1)         # black, dark grey, grey, light grey, white
 TEXT_FOCUS = 0.15                  # "full": graphics characters cost 15 % more
 DEFAULT_FG = 5                     # green
@@ -102,7 +113,7 @@ def fg_colours(scheme: str, fg: int = DEFAULT_FG, bg: int = DEFAULT_BG) -> np.nd
         c = np.arange(16)
     elif scheme == "grey":
         c = np.array(GREYS)
-    elif scheme == "mono":
+    elif scheme in ("mono", "shade"):
         return np.array([fg])
     else:
         raise ValueError(f"unknown colour scheme {scheme}")
@@ -123,6 +134,67 @@ def _distances(px: np.ndarray) -> np.ndarray:
                    + (767.0 - r) * d[..., 2] ** 2 / 256.0)
 
 
+def _features(x: np.ndarray) -> np.ndarray:
+    """(n, 64) 0..1 -> (n, 64 + 16 + 4 + 1) weighted: the dots and the averages
+    of 2 x 2, 4 x 4 and 8 x 8 dots (for "shade")."""
+    n = x.shape[0]
+    b = x.reshape(n, 8, 8)
+    m2 = b.reshape(n, 4, 2, 4, 2).mean((2, 4)).reshape(n, 16)
+    m4 = b.reshape(n, 2, 4, 2, 4).mean((2, 4)).reshape(n, 4)
+    m8 = x.mean(1, keepdims=True)
+    w = [np.sqrt(v) for v in SHADE_WEIGHTS]
+    return np.concatenate([x * w[0], m2 * w[1] * 2, m4 * w[2] * 4, m8 * w[3] * 8], axis=1)
+
+
+@lru_cache(maxsize=8)
+def _glyph_features(lower: bool, charset: str) -> tuple[np.ndarray, np.ndarray]:
+    codes = allowed(charset)
+    f = _features(glyphs(lower)[codes]).astype(np.float32)
+    return f, (f * f).sum(1)
+
+
+def brightness(rgb: np.ndarray, fg: int, bg: int) -> np.ndarray:
+    """(200, 320, 3) 0..255 -> (1000, 64) 0..1: 1 = the character colour (the
+    brighter of the two colours gets the bright parts of the picture)."""
+    y = (rgb[..., 0] * 0.299 + rgb[..., 1] * 0.587 + rgb[..., 2] * 0.114) / 255.0
+    pal = C64_PALETTE.astype(np.float32)
+    lum = pal @ np.array([0.299, 0.587, 0.114], np.float32)
+    # the whole range of the two colours: the darkest 3 % become background,
+    # the brightest 3 % character colour
+    lo, hi = np.percentile(y, (3.0, 97.0))
+    if hi - lo > 0.05:
+        y = np.clip((y - lo) / (hi - lo), 0.0, 1.0)
+    if lum[fg] < lum[bg]:
+        y = 1.0 - y                                     # dark characters on light
+    return y.reshape(25, 8, 40, 8).transpose(0, 2, 1, 3).reshape(1000, 64).astype(np.float32)
+
+
+def _convert_shade(rgb: np.ndarray, prev: tuple | None, stability: float, charset: str,
+                   fg: int, bg: int) -> tuple[np.ndarray, np.ndarray]:
+    lower = lower_set(charset)
+    codes = allowed(charset)
+    gf, gsq = _glyph_features(lower, charset)
+    tf = _features(brightness(rgb, fg, bg))
+    tsq = (tf * tf).sum(1)
+    cost = tsq[:, None] + gsq[None, :] - 2.0 * (tf @ gf.T)    # (1000, n) >= 0
+    if charset == "full":
+        cost = cost * penalty(charset)[codes][None, :]
+    best = cost.argmin(1)
+    best_cost = cost[np.arange(1000), best]
+    chars = codes[best].astype(np.uint8)
+    if prev is not None and stability > 0:
+        pos = np.full(256, -1)
+        pos[codes] = np.arange(codes.size)
+        pc = pos[prev[0].reshape(-1).astype(np.int64)]
+        ok = pc >= 0
+        pcost = np.where(ok, cost[np.arange(1000), np.maximum(pc, 0)], np.inf)
+        # relative to the error of the cell (and a little of its brightness)
+        keep = pcost - best_cost <= (best_cost + 0.1 * tsq + 1.0) * stability / 100.0
+        chars[keep] = prev[0].reshape(-1)[keep]
+    cols = np.full(1000, fg, np.uint8)
+    return chars.reshape(25, 40), cols.reshape(25, 40)
+
+
 def convert_frame(rgb: np.ndarray, prev: tuple | None = None,
                   stability: float = 8.0, charset: str = "all", scheme: str = "colour",
                   fg: int = DEFAULT_FG, bg: int = DEFAULT_BG) -> tuple[np.ndarray, np.ndarray]:
@@ -131,6 +203,8 @@ def convert_frame(rgb: np.ndarray, prev: tuple | None = None,
     Returns (chars, colours), each (25, 40) uint8. prev: (chars, colours) of
     the previous frame for the stability rule. ("mono": the colours are all fg.)
     """
+    if scheme == "shade":
+        return _convert_shade(rgb, prev, stability, charset, fg, bg)
     lower = lower_set(charset)
     codes = allowed(charset)
     px = rgb.astype(np.float32).reshape(25, 8, 40, 8, 3).transpose(0, 2, 1, 3, 4)

@@ -98,7 +98,7 @@ def fill_template(fps: int, data_file: str, prg_file: str, player_file: str = "p
                  "@MODE@": str(MODES.get(mode, 0)), "@ENDMODE@": str(end_mode),
                  "@TARGET@": str(target), "@AUDIO@": str(sound),
                  "@TIMER@": str(timer), "@FORMAT@": str(fmt), "@ABANK@": "2", "@AENDBANK@": "3",
-                 "@AENDHI@": "$80", "@LOWER@": "0", "@BGCOL@": "0", "@FGCOL@": "5",
+                 "@AENDHI@": "$80", "@LOWER@": "0", "@BGCOL@": "0", "@FGCOL@": "5", "@BDCOL@": "0",
                  "@NEEDPAGES@": "8", "@PREFILL@": "32", "@FIRST_T@": "1",
                  "@FIRST_S@": "0"}.items():
         t = t.replace(k, v)
@@ -249,7 +249,7 @@ def build(acme: str, quality: str = "full") -> tuple[bytes, dict]:
     return base, meta
 
 
-LOOK_NAMES = ("d018tab", "bgcol", "fgcol")
+LOOK_NAMES = ("d018tab", "bgcol", "fgcol", "bdcol")
 
 
 def _look_meta(meta: dict, load: int) -> None:

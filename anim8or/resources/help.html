@@ -215,6 +215,13 @@ current animation needs:</p>
 <tr><td style="color:#c62828"><b>red</b></td><td><b>too large</b> &ndash; it does not fit;
 export is disabled until it does</td></tr>
 </table>
+<p>When it is too large, the bar shows the bytes needed, the limit and how many
+bytes are too many, and next to it by how many per cent, and roughly what would
+fit: e.g. <i>&ldquo;&#10006; 21% too large (217,808 bytes) &middot; fits: about
+00:38.0 or 5 fps&rdquo;</i> (the tooltip has the full numbers).</p>
+<p>While the app calculates, a second bar shows how far it is and about how
+long it still takes (<i>&ldquo;Calculating 45% &middot; about 20 s left&rdquo;</i>).
+PETSCII takes longest: the film is read again at 320&nbsp;&times;&nbsp;200.</p>
 <p>What needs memory: the number of frames, and how much changes from frame to
 frame, and the quality: quarter blocks need about 2.5 to 4.5 times as much. Still
 parts, large black or white areas and repeated rows cost almost nothing; noisy,
@@ -577,7 +584,21 @@ per character &ndash; or <b>one colour</b> for all characters (default green). T
 background can be chosen too (default black). In one colour a frame is only
 the 1000 characters: about half the data, and the colour RAM is never touched.
 The app writes the character set ($D018) and the colours into the player.
-PETSCII works with the ACX cruncher and with TURBO.</p>
+PETSCII works with the ACX cruncher, TURBO, DELTA and HUFF.</p>
+<p><b>2 colours with shading</b> is the look of classic PETSCII art: one
+character colour on one background (e.g. light blue on blue, like the C64 start
+screen). The picture is turned into brightness &ndash; dark parts become the
+background, bright parts the character colour, the range is stretched to use
+both fully &ndash; and every cell gets the character that matches not only its
+dots but also how bright it looks from a distance (the averages of 2&times;2,
+4&times;4 and 8&times;8 dots count more). Grey areas get checkerboards, letters
+and signs of the right density, edges get matching shapes. It works with every
+character set; like one colour it stores only the characters.</p>
+<p><b>Colour presets</b> set scheme, character set and colours at once:
+<i>C64 start screen</i> (light blue on blue), <i>green on black</i>, <i>black on
+white</i>. The <b>border</b> colour can be chosen as well; &ldquo;like the
+characters&rdquo; takes the text colour (one colour, 2 colours) or the background
+(16 colours, grey). The preview shows the border around the picture.</p>
 <p>The glyphs come from the C64 character ROM (both sets).</p>
 <h3><a name="steady"></a>Flicker filter</h3>
 <p>Videos often make cells flicker between two values for a single frame
@@ -692,6 +713,15 @@ frame (decrunch time, bad lines, the raster interrupt and the sound NMI, about
 (&ldquo;&#10004; C64 speed: keeps up&rdquo;) or which frames would come late. Then
 lower the frame rate or the sound rate, use the flicker filter or (PETSCII) a
 higher stability.</p>
+<p><b>Picture and sound stay together.</b> With sound the app checks the result
+and, if the C64 would fall behind the sound (more than 0.2&nbsp;s), lowers the
+frame rate for the whole film until it keeps up; the line under the frame rate
+then says <i>&ldquo;Frame rate lowered from 12 to 6 fps&rdquo;</i>, and the bar at
+the bottom shows &ldquo;6 fps (lowered from 12)&rdquo;. Your setting stays as it
+is &ndash; choose a lighter mode (TURBO or DELTA, the flicker filter, more
+stability) to get more frames per second. (PETSCII colours are written in the
+raster interrupt; that can take longer than a video frame. The player now goes
+on counting the time meanwhile, so the picture no longer falls behind.)</p>
 
 <!-- ================================================================== -->
 <h2><a name="turbo"></a>21. TURBO &ndash; the fast format for high frame rates</h2>

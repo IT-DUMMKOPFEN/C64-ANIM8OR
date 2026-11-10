@@ -9,13 +9,13 @@
   "code_size": 2977,
   "fps_patches": [
     {
-      "offset": 164,
-      "address": "$08a5",
+      "offset": 166,
+      "address": "$08a7",
       "kind": "vsync_minus_fps"
     },
     {
-      "offset": 680,
-      "address": "$0aa9",
+      "offset": 682,
+      "address": "$0aab",
       "kind": "fps"
     },
     {

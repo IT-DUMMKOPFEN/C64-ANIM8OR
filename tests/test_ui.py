@@ -46,6 +46,7 @@ class UiTest(unittest.TestCase):
         w.petscheme_combo.setCurrentIndex(0)
         w.fg_combo.setCurrentIndex(5)
         w.bg_combo.setCurrentIndex(0)
+        w.border_combo.setCurrentIndex(0)
         w.resize(1360, 860)
         w.show()
         self.app.processEvents()
@@ -287,7 +288,8 @@ class UiTest(unittest.TestCase):
         w.petscheme_combo.setCurrentIndex(2)                    # one colour
         self.assertTrue(w.fg_combo.isVisibleTo(w))
         self.assertEqual(w.result.settings.crunch_mode, "petscii_mono")
-        self.assertEqual(w.result.settings.look, {"lower": True, "bg": 0, "fg": 5})
+        self.assertEqual(w.result.settings.look, {"lower": True, "bg": 0, "fg": 5,
+                                                  "border": 5})
         self.assertEqual(len(cruncher.decode(w.result.data, "petscii_mono")[0][0]), 1000)
         self.shot(w, "17_petscii_text_mono")
         with tempfile.TemporaryDirectory() as d:
@@ -296,6 +298,20 @@ class UiTest(unittest.TestCase):
         w.steady_combo.setCurrentIndex(2)                       # a change must last 3 frames
         self.assertEqual(w.result.settings.steady, 3)
         self.assertLessEqual(w.result.size, size)
+        # the preset "C64 start screen": 2 colours with shading, light blue on blue
+        w.preset_combo.activated.emit(1)
+        s = w.result.settings
+        self.assertEqual((s.petscii_scheme, s.petscii_set, s.fg, s.bg, s.border),
+                         ("shade", "all", 14, 6, -1))
+        self.assertEqual(s.look["border"], 14)
+        self.assertEqual(w.preset_combo.currentIndex(), 0)
+        self.assertTrue(w.border_combo.isVisibleTo(w))
+        self.assertIn("SHADING", w.c64_pane.title.text())
+        w.frame_slider.setValue(w.result.frames // 2)
+        self.shot(w, "18_petscii_shade")
+        w.border_combo.setCurrentIndex(1)                       # black border
+        self.assertEqual(w.result.settings.look["border"], 0)
+        w.steady_combo.setCurrentIndex(0)
         w.close()
 
     @unittest.skipUnless(have_module("av"), "PyAV not installed")

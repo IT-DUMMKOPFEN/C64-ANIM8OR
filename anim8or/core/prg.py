@@ -106,6 +106,7 @@ def apply_look(mem: bytearray, meta: dict, look: dict | None) -> None:
         mem[t["d018tab"] + 1] |= 2
     mem[t["bgcol"]] = look.get("bg", 0) & 15
     mem[t["fgcol"]] = look.get("fg", 5) & 15
+    mem[t["bdcol"]] = look.get("border", look.get("bg", 0)) & 15
 
 
 def build_prg(data: bytes, fps: int, quarter: bool = False, crunch_mode: str | None = None,

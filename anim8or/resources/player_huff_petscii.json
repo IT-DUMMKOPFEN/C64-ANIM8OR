@@ -9,24 +9,25 @@
   "code_size": 9215,
   "fps_patches": [
     {
-      "offset": 3254,
-      "address": "$14b7",
+      "offset": 3259,
+      "address": "$14bc",
       "kind": "vsync_minus_fps"
     },
     {
-      "offset": 3792,
-      "address": "$16d1",
+      "offset": 3797,
+      "address": "$16d6",
       "kind": "fps"
     },
     {
-      "offset": 4884,
-      "address": "$1b15",
+      "offset": 4890,
+      "address": "$1b1b",
       "kind": "endmode"
     }
   ],
   "look_patch": {
-    "d018tab": 4873,
-    "bgcol": 4876,
-    "fgcol": 4877
+    "d018tab": 4878,
+    "bgcol": 4881,
+    "fgcol": 4883,
+    "bdcol": 4882
   }
 }

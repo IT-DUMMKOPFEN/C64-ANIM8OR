@@ -34,6 +34,8 @@ motion): the data is usually 35–65 % of the nibble packer's size, and it makes
 - **End of the film** (ACX cruncher): loop forever or ask *PLAY AGAIN? (Y/N)*
 - **EasyFlash cartridge** (`.crt`, 1 MB for the animation): plays at power-on,
   with ACME source and data as separate files; nibble packer or ACX cruncher
+- **PETSCII** in 16 colours, grey, one colour or **2 colours with shading**
+  (classic PETSCII-art look, presets such as the C64 start screen)
 - **Disk** (`.d64`, about 164 KB for the animation): one 1541 disk; the
   player sends a fast loader into the drive and streams the film while it
   plays (black/white full or quarter blocks, ACX, TURBO or DELTA, no sound;

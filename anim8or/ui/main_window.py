@@ -6,6 +6,8 @@ import os
 import time
 from pathlib import Path
 
+import numpy as np
+
 from PySide6.QtCore import QSettings, Qt, QTimer, QUrl
 from PySide6.QtGui import QAction, QDesktopServices, QIcon, QKeySequence
 from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog,
@@ -85,7 +87,12 @@ PETSCII_SET_TEXT = {
     "text": "Characters: text + reversed (no graphics)",
     "chars": "Characters: letters, digits, signs only",
 }
-PETSCII_SCHEME_TEXT = {"colour": "16 colours", "grey": "Grey levels", "mono": "One colour"}
+PETSCII_SCHEME_TEXT = {"colour": "16 colours", "grey": "Grey levels", "mono": "One colour",
+                       "shade": "2 colours with shading"}
+# PETSCII colour presets: (name, scheme, character set, text, background, border)
+PETSCII_PRESETS = (("C64 start screen: light blue on blue", "shade", "all", 14, 6, -1),
+                   ("Green on black", "shade", "all", 5, 0, -1),
+                   ("Black on white", "shade", "all", 0, 1, -1))
 C64_COLOUR_NAMES = ("black", "white", "red", "cyan", "purple", "green", "blue", "yellow",
                     "orange", "brown", "light red", "dark grey", "grey", "light green",
                     "light blue", "light grey")
@@ -174,6 +181,12 @@ class MainWindow(QMainWindow):
                 v = -1
             if 0 <= v <= 15:
                 w.setCurrentIndex(v)
+        try:
+            v = int(self.settings_store.value("border", -1))
+        except (TypeError, ValueError):
+            v = -1
+        if -1 <= v <= 15:
+            self.border_combo.setCurrentIndex(v + 1)
         try:
             saved_steady = int(self.settings_store.value("steady", 1))
         except (TypeError, ValueError):
@@ -448,7 +461,22 @@ class MainWindow(QMainWindow):
             self.bg_combo.addItem(f"Background: {name}", c)
         self.fg_combo.setCurrentIndex(petmod.DEFAULT_FG)
         self.bg_combo.setCurrentIndex(petmod.DEFAULT_BG)
-        for w in (self.petset_combo, self.petscheme_combo, self.fg_combo, self.bg_combo):
+        self.border_combo = QComboBox()
+        self.border_combo.addItem("Border: like the characters", -1)
+        for c, name in enumerate(C64_COLOUR_NAMES):
+            self.border_combo.addItem(f"Border: {name}", c)
+        self.border_combo.setToolTip("The colour of the screen border. 'Like the characters': "
+                                     "the text colour (one colour, 2 colours) or the "
+                                     "background (16 colours, grey)")
+        self.preset_combo = QComboBox()
+        self.preset_combo.addItem("Colour presets …", None)
+        for k, p in enumerate(PETSCII_PRESETS):
+            self.preset_combo.addItem(p[0], k)
+        self.preset_combo.setToolTip("Sets the colour scheme, the character set and the "
+                                     "colours at once")
+        self.preset_combo.activated.connect(self._petscii_preset)
+        for w in (self.petset_combo, self.petscheme_combo, self.fg_combo, self.bg_combo,
+                  self.border_combo):
             w.currentIndexChanged.connect(self._petscii_look_changed)
         self.steady_combo = QComboBox()
         self.steady_combo.addItem("Flicker filter: off", 1)
@@ -469,8 +497,10 @@ class MainWindow(QMainWindow):
         v.addWidget(self.colours_combo)
         v.addWidget(self.petset_combo)
         v.addWidget(self.petscheme_combo)
+        v.addWidget(self.preset_combo)
         v.addWidget(self.fg_combo)
         v.addWidget(self.bg_combo)
+        v.addWidget(self.border_combo)
         v.addWidget(self.stability_spin)
         v.addWidget(self.steady_combo)
         v.addWidget(self.ask_cb)
@@ -763,11 +793,33 @@ class MainWindow(QMainWindow):
                                 petscii_set=self.petset_combo.currentData() or "all",
                                 petscii_scheme=self.petscheme_combo.currentData() or "colour",
                                 fg=int(self.fg_combo.currentData() or 0),
-                                bg=int(self.bg_combo.currentData() or 0))
+                                bg=int(self.bg_combo.currentData() or 0),
+                                border=int(self.border_combo.currentData()
+                                           if self.border_combo.currentData() is not None
+                                           else -1))
+
+    def _petscii_preset(self, index: int) -> None:
+        k = self.preset_combo.itemData(index)
+        self.preset_combo.setCurrentIndex(0)
+        if k is None:
+            return
+        _, scheme, charset, fg, bg, border = PETSCII_PRESETS[k]
+        from ..core import petscii as petmod
+        self._updating = True
+        self.petscheme_combo.setCurrentIndex(petmod.SCHEMES.index(scheme))
+        self.petset_combo.setCurrentIndex(petmod.CHARSETS.index(charset))
+        self.fg_combo.setCurrentIndex(fg)
+        self.bg_combo.setCurrentIndex(bg)
+        self.border_combo.setCurrentIndex(border + 1)
+        self._updating = False
+        self._petscii_look_changed()
 
     def _petscii_look_changed(self, *_args) -> None:
+        if self._updating:
+            return
         for k, w in (("petscii_set", self.petset_combo), ("petscii_scheme", self.petscheme_combo),
-                     ("fg", self.fg_combo), ("bg", self.bg_combo)):
+                     ("fg", self.fg_combo), ("bg", self.bg_combo),
+                     ("border", self.border_combo)):
             self.settings_store.setValue(k, w.currentData())
         self._update_mode_widgets()
         self._changed()
@@ -934,8 +986,10 @@ class MainWindow(QMainWindow):
         self.stability_spin.setVisible(pet)
         self.petset_combo.setVisible(pet)
         self.petscheme_combo.setVisible(pet)
-        self.fg_combo.setVisible(pet and self.petscheme_combo.currentData() == "mono")
+        self.fg_combo.setVisible(pet and self.petscheme_combo.currentData() in ("mono", "shade"))
         self.bg_combo.setVisible(pet)
+        self.border_combo.setVisible(pet)
+        self.preset_combo.setVisible(pet)
         self.packer_hint.setText(PACKER_HINT[self.packer()])
         bw = self.colours() == "bw"
         self.auto_cb.setText("Automatic threshold" if bw else
@@ -950,7 +1004,8 @@ class MainWindow(QMainWindow):
                 "all": "ALL CHARACTERS", "full": "FULL, TEXT PREFERRED",
                 "text": "TEXT + REVERSED", "chars": "LETTERS, DIGITS, SIGNS"}[
                 self.petset_combo.currentData() or "all"] + "  ·  " + {
-                "colour": "16 COLOURS", "grey": "GREY", "mono": "ONE COLOUR"}[
+                "colour": "16 COLOURS", "grey": "GREY", "mono": "ONE COLOUR",
+                "shade": "2 COLOURS, SHADING"}[
                 self.petscheme_combo.currentData() or "colour"]
         self.c64_pane.title.setText(title)
         self.export_btn.setText("Export ASM + CRT…" if ef else
@@ -1368,9 +1423,13 @@ class MainWindow(QMainWindow):
             extra = (f"threshold {r.threshold}"
                      f"{' (auto)' if r.settings.adj.auto_threshold else ''}")
         else:
-            self.c64_pane.view.set_image(rgb_to_qimage(symbols_to_rgb(r.bits[i], cm,
-                                                                      r.settings.look)),
-                                         smooth=False)
+            rgb = symbols_to_rgb(r.bits[i], cm, r.settings.look)
+            if cm == "petscii":                      # with the border colour around it
+                from ..core.imageproc import C64_PALETTE
+                rgb = np.pad(np.asarray(rgb, np.uint8), ((16, 16), (16, 16), (0, 0)))
+                rgb[:16] = rgb[-16:] = C64_PALETTE[r.settings.border_colour]
+                rgb[:, :16] = rgb[:, -16:] = C64_PALETTE[r.settings.border_colour]
+            self.c64_pane.view.set_image(rgb_to_qimage(rgb), smooth=False)
             extra = {"grey": "5 grey levels", "colour": "16 C64 colours",
                      "petscii": "PETSCII characters"}[cm]
         fps = r.settings.fps
