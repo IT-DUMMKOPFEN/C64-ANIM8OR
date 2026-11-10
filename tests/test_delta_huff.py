@@ -42,6 +42,29 @@ class FormatTest(unittest.TestCase):
         self.assertEqual(st.frame_info[2][2], 2)          # frame 2: only one cell (+ rounding)
         self.assertLess(len(d), 600)
 
+    def test_a_run_at_the_end_of_the_frame(self):
+        # a span rounded up to whole bytes reaches past the end of the frame
+        # (quarter: cell 1000, PETSCII: colour cell 2000) - a fill before it
+        # must not leave a piece that starts there (was: StopIteration)
+        rng = np.random.default_rng(1)
+        for mode, size, top in (("quarter", 1000, 15), ("petscii", 2000, 15),
+                                ("bw", 1000, 1), ("petscii_mono", 1000, 255)):
+            img = rng.integers(0, top + 1, size).astype(np.uint8)
+            frames = []
+            for i in range(40):
+                img = img.copy()
+                k = int(rng.integers(1, 400))
+                idx = rng.choice(size, k, replace=False)
+                img[idx] = rng.integers(0, top + 1, k)
+                if i % 2:
+                    img[-int(rng.integers(1, 30)):] = rng.integers(0, top + 1)
+                frames.append(img)
+            want = [f.tobytes() for f in frames]
+            d, _ = turbo.crunch(frames, mode, delta=True)
+            self.assertEqual(turbo.expand(turbo.decode(d, mode, delta=True)), want, mode)
+            h, _ = huff.crunch(frames, mode)
+            self.assertEqual(export.decode_any(h, mode, 4, None), want, mode)
+
     def test_huffman_code(self):
         from collections import Counter
         k1, p2, order = huff.nibble_code(Counter({0: 1000, 1: 10, 2: 10, 3: 1}))

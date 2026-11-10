@@ -130,8 +130,12 @@ def spans_of(diff: np.ndarray, mode: str, extra_gap: int = 0) -> list[tuple[int,
 FILL_MIN = {8: 32, 2: 8, 1: 4}      # a run of one value from this length is a fill
 
 
-def pieces(frame: np.ndarray, s: int, n: int, u: int) -> list[tuple]:
-    """A span split into ("lit", start, n) and ("fill", start, n, value) parts."""
+def pieces(frame: np.ndarray, s: int, n: int, u: int, limit: int | None = None) -> list[tuple]:
+    """A span split into ("lit", start, n) and ("fill", start, n, value) parts.
+    limit: the end of the part of the frame - a span rounded up to whole bytes
+    may reach past it (into the padding), but no piece may start there."""
+    if limit is not None:
+        n = min(n, limit - s)
     seg = frame[s:s + n]
     out = []
     j = 0
@@ -228,6 +232,9 @@ class Turbo:
         self._pending = a
         self._ticks = 1
 
+    def _end_at(self, cell: int) -> int:
+        return next(e for a, e, u in regions(self.mode) if a <= cell < e)
+
     def _unit_at(self, cell: int) -> int:
         return next(u for a, e, u in regions(self.mode) if a <= cell < e)
 
@@ -259,7 +266,8 @@ class Turbo:
             parts = []
             extra = 0
             while True:
-                parts = [p for sp in spans for p in pieces(padded, sp[0], sp[1], sp[2])]
+                parts = [p for sp in spans
+                         for p in pieces(padded, sp[0], sp[1], sp[2], self._end_at(sp[0]))]
                 if len(parts) <= SPANS or extra > 200:
                     break
                 extra = extra * 2 + 4                 # too many: join more
