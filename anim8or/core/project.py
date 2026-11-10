@@ -123,6 +123,7 @@ class Settings:
     sound: str = DEFAULT_SOUND            # "off", "4k", "6k", "8k" (EasyFlash only)
     fx: audio.SoundFx = field(default_factory=audio.SoundFx)   # how the sound is prepared
     petscii_set: str = "all"              # PETSCII: "all", "full", "text", "chars"
+    petscii_rom: str = ""                 # PETSCII: ROM set "upper", "lower", "" = auto
     petscii_scheme: str = "colour"        # PETSCII: "colour", "grey", "mono", "shade"
     fg: int = 5                           # PETSCII in one colour: the characters (green)
     bg: int = 0                           # PETSCII: the background (black)
@@ -144,6 +145,7 @@ class Settings:
             raise ValueError("bad flicker filter")
         from . import petscii
         if self.petscii_set not in petscii.CHARSETS or self.petscii_scheme not in petscii.SCHEMES \
+                or self.petscii_rom not in ("",) + petscii.ROMS \
                 or not 0 <= self.fg <= 15 or not 0 <= self.bg <= 15 \
                 or not -1 <= self.border <= 15:
             raise ValueError("bad PETSCII settings")
@@ -177,7 +179,8 @@ class Settings:
         if self.colours != "petscii":
             return None
         from . import petscii
-        return {"lower": petscii.lower_set(self.petscii_set), "bg": self.bg, "fg": self.fg,
+        return {"lower": petscii.lower_set(self.petscii_set, self.petscii_rom),
+                "bg": self.bg, "fg": self.fg,
                 "border": self.border_colour}
 
     @property
@@ -337,7 +340,7 @@ def petscii_frames(clip: SourceClip, s: Settings, used: np.ndarray,
     from . import petscii, video
     from .imageproc import apply_colour
     key = (clip.path, tuple(int(i) for i in used), tuple(sorted(s.adj.to_dict().items())),
-           s.stability, s.petscii_set, s.petscii_scheme, s.fg, s.bg)
+           s.stability, s.petscii_set, s.petscii_scheme, s.fg, s.bg, s.petscii_rom)
     if key in _petscii_cache:
         return _petscii_cache[key]
     out = np.zeros((len(used), 2, 25, 40), np.uint8)
@@ -351,7 +354,7 @@ def petscii_frames(clip: SourceClip, s: Settings, used: np.ndarray,
         if s.adj.invert:
             x = 255.0 - x
         ch, co = petscii.convert_frame(x, prev, s.stability, s.petscii_set,
-                                       s.petscii_scheme, s.fg, s.bg)
+                                       s.petscii_scheme, s.fg, s.bg, s.petscii_rom)
         prev = (ch, co)
         out[pos[i], 0] = ch
         out[pos[i], 1] = co
@@ -377,7 +380,7 @@ def frame_preview(clip: SourceClip, s: Settings, src: int) -> tuple[np.ndarray, 
             if s.adj.invert:
                 x = 255.0 - x
             ch, co = petscii.convert_frame(x, None, 0, s.petscii_set, s.petscii_scheme,
-                                           s.fg, s.bg)
+                                           s.fg, s.bg, s.petscii_rom)
             return np.stack([ch, co]).astype(np.uint8), 0
         raise ValueError(f"frame {src} could not be read")
     if s.colours == "colour":
@@ -498,7 +501,8 @@ def sound_preview(clip: SourceClip, s: Settings, ticks: int, sid: str = "8580",
 
 def _petscii_cached(clip: SourceClip, s: Settings) -> bool:
     return any(k[0] == clip.path and k[3:] == (s.stability, s.petscii_set, s.petscii_scheme,
-                                                s.fg, s.bg) for k in _petscii_cache)
+                                                s.fg, s.bg, s.petscii_rom)
+               for k in _petscii_cache)
 
 
 def convert(clip: SourceClip, s: Settings, progress=None) -> Result:

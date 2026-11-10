@@ -82,11 +82,13 @@ COLOURS_TEXT = {
 }
 
 PETSCII_SET_TEXT = {
-    "all": "Characters: all (graphics set)",
+    "all": "Characters: all 256",
     "full": "Characters: full PETSCII, text preferred",
     "text": "Characters: text + reversed (no graphics)",
     "chars": "Characters: letters, digits, signs only",
 }
+PETSCII_ROM_TEXT = {"upper": "Character set: upper case + graphics",
+                    "lower": "Character set: lower + upper case"}
 PETSCII_SCHEME_TEXT = {"colour": "16 colours", "grey": "Grey levels", "mono": "One colour",
                        "shade": "2 colours with shading"}
 # PETSCII colour presets: (name, scheme, character set, text, background, border)
@@ -183,6 +185,12 @@ class MainWindow(QMainWindow):
             v = self.settings_store.value(k)
             if v in allowed:
                 w.setCurrentIndex(allowed.index(v))
+        # the ROM set; before it could be chosen the text choices used lower case
+        rom = self.settings_store.value("petscii_rom")
+        if rom not in petmod.ROMS:
+            rom = "lower" if petmod.lower_set(self.petset_combo.currentData() or "all") \
+                else "upper"
+        self.petrom_combo.setCurrentIndex(petmod.ROMS.index(rom))
         for k, w in (("fg", self.fg_combo), ("bg", self.bg_combo)):
             try:
                 v = int(self.settings_store.value(k, -1))
@@ -455,9 +463,15 @@ class MainWindow(QMainWindow):
         for k in petmod.CHARSETS:
             self.petset_combo.addItem(PETSCII_SET_TEXT[k], k)
         self.petset_combo.setToolTip(
-            "Which characters: all 256 of the upper case / graphics set; the same with "
-            "text characters preferred; or the lower / upper case set - letters, digits "
-            "and signs with their reversed forms, or without them.")
+            "Which characters: all 256; all with text characters preferred; letters, "
+            "digits and signs with their reversed forms; or without them")
+        self.petrom_combo = QComboBox()
+        for k in petmod.ROMS:
+            self.petrom_combo.addItem(PETSCII_ROM_TEXT[k], k)
+        self.petrom_combo.setToolTip(
+            "Which of the two character sets of the C64 ROM: upper case and graphics "
+            "(after power-on), or lower and upper case (fewer graphics characters; "
+            "Shift + Commodore). The C64 shows one set at a time.")
         self.petscheme_combo = QComboBox()
         for k in petmod.SCHEMES:
             self.petscheme_combo.addItem(PETSCII_SCHEME_TEXT[k], k)
@@ -484,8 +498,8 @@ class MainWindow(QMainWindow):
         self.preset_combo.setToolTip("Sets the colour scheme, the character set and the "
                                      "colours at once")
         self.preset_combo.activated.connect(self._petscii_preset)
-        for w in (self.petset_combo, self.petscheme_combo, self.fg_combo, self.bg_combo,
-                  self.border_combo):
+        for w in (self.petset_combo, self.petrom_combo, self.petscheme_combo, self.fg_combo,
+                  self.bg_combo, self.border_combo):
             w.currentIndexChanged.connect(self._petscii_look_changed)
         self.steady_combo = QComboBox()
         self.steady_combo.addItem("Flicker filter: off", 1)
@@ -504,6 +518,7 @@ class MainWindow(QMainWindow):
         v.addWidget(self.packer_combo)
         v.addWidget(self.packer_hint)
         v.addWidget(self.colours_combo)
+        v.addWidget(self.petrom_combo)
         v.addWidget(self.petset_combo)
         v.addWidget(self.petscheme_combo)
         v.addWidget(self.preset_combo)
@@ -814,6 +829,7 @@ class MainWindow(QMainWindow):
                                 steady=int(self.steady_combo.currentData() or 1),
                                 fx=self.sound_fx(),
                                 petscii_set=self.petset_combo.currentData() or "all",
+                                petscii_rom=self.petrom_combo.currentData() or "upper",
                                 petscii_scheme=self.petscheme_combo.currentData() or "colour",
                                 fg=int(self.fg_combo.currentData() or 0),
                                 bg=int(self.bg_combo.currentData() or 0),
@@ -831,6 +847,7 @@ class MainWindow(QMainWindow):
         self._updating = True
         self.petscheme_combo.setCurrentIndex(petmod.SCHEMES.index(scheme))
         self.petset_combo.setCurrentIndex(petmod.CHARSETS.index(charset))
+        self.petrom_combo.setCurrentIndex(petmod.ROMS.index("upper"))
         self.fg_combo.setCurrentIndex(fg)
         self.bg_combo.setCurrentIndex(bg)
         self.border_combo.setCurrentIndex(border + 1)
@@ -841,6 +858,7 @@ class MainWindow(QMainWindow):
         if self._updating:
             return
         for k, w in (("petscii_set", self.petset_combo), ("petscii_scheme", self.petscheme_combo),
+                     ("petscii_rom", self.petrom_combo),
                      ("fg", self.fg_combo), ("bg", self.bg_combo),
                      ("border", self.border_combo)):
             self.settings_store.setValue(k, w.currentData())
@@ -1008,6 +1026,7 @@ class MainWindow(QMainWindow):
         pet = self.colours() == "petscii"
         self.stability_spin.setVisible(pet)
         self.petset_combo.setVisible(pet)
+        self.petrom_combo.setVisible(pet)
         self.petscheme_combo.setVisible(pet)
         self.fg_combo.setVisible(pet and self.petscheme_combo.currentData() in ("mono", "shade"))
         self.bg_combo.setVisible(pet)
@@ -1027,6 +1046,8 @@ class MainWindow(QMainWindow):
                 "all": "ALL CHARACTERS", "full": "FULL, TEXT PREFERRED",
                 "text": "TEXT + REVERSED", "chars": "LETTERS, DIGITS, SIGNS"}[
                 self.petset_combo.currentData() or "all"] + "  ·  " + {
+                "upper": "UPPER CASE SET", "lower": "LOWER CASE SET"}[
+                self.petrom_combo.currentData() or "upper"] + "  ·  " + {
                 "colour": "16 COLOURS", "grey": "GREY", "mono": "ONE COLOUR",
                 "shade": "2 COLOURS, SHADING"}[
                 self.petscheme_combo.currentData() or "colour"]

@@ -43,6 +43,7 @@ class UiTest(unittest.TestCase):
         w.steady_combo.setCurrentIndex(0)
         w.reset_fx()
         w.petset_combo.setCurrentIndex(0)
+        w.petrom_combo.setCurrentIndex(0)
         w.petscheme_combo.setCurrentIndex(0)
         w.fg_combo.setCurrentIndex(5)
         w.bg_combo.setCurrentIndex(0)
@@ -312,6 +313,7 @@ class UiTest(unittest.TestCase):
         self.shot(w, "14_petscii")
         size = r.size
         w.petset_combo.setCurrentIndex(2)                       # text + reversed
+        w.petrom_combo.setCurrentIndex(1)                       # lower / upper case set
         w.petscheme_combo.setCurrentIndex(2)                    # one colour
         self.assertTrue(w.fg_combo.isVisibleTo(w))
         self.assertTrue(w.apply_btn.isVisibleTo(w))             # (a preview of this frame)
@@ -320,6 +322,12 @@ class UiTest(unittest.TestCase):
         self.assertEqual(w.result.settings.look, {"lower": True, "bg": 0, "fg": 5,
                                                   "border": 5})
         self.assertEqual(len(cruncher.decode(w.result.data, "petscii_mono")[0][0]), 1000)
+        self.assertIn("LOWER CASE SET", w.c64_pane.title.text())
+        # all 256 characters of the lower / upper case set
+        w.petset_combo.setCurrentIndex(0)
+        w.apply_image()
+        self.assertTrue(w.result.settings.look["lower"])
+        self.assertEqual(w.result.settings.petscii_rom, "lower")
         self.shot(w, "17_petscii_text_mono")
         with tempfile.TemporaryDirectory() as d:
             files = w.export_to(Path(d), "mono")

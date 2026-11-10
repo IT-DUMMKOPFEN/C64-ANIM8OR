@@ -38,7 +38,10 @@ grey areas get dense or sparse characters (checkerboards, letters, signs),
 edges get matching shapes - the typical look of PETSCII art.
 
 The character shapes are those of the C64 character ROM (screen codes 0-255,
-128-255 reversed).
+128-255 reversed). The ROM has two sets (ROMS): "upper" = upper case and
+graphics (the set after power-on), "lower" = lower and upper case (fewer
+graphics). Every character choice works with either set; "" = automatic
+(text choices: lower / upper case, the others: upper case and graphics).
 """
 
 from __future__ import annotations
@@ -55,6 +58,7 @@ CANDIDATES = 4
 BLANK = 32                         # space: no dots (the colour does not matter)
 
 CHARSETS = ("all", "full", "text", "chars")
+ROMS = ("upper", "lower")
 SCHEMES = ("colour", "grey", "mono", "shade")
 # "shade": the weights of the dots and of the averages over 2x2, 4x4 and 8x8
 # dots (per value, the averages are 0..1 like the dots)
@@ -71,9 +75,16 @@ _TEXT_UPPER = np.arange(64)
 _TEXT_LOWER = np.concatenate([np.arange(64), np.arange(65, 91)])
 
 
-def lower_set(charset: str) -> bool:
-    """Does the character set use the lower / upper case ROM set?"""
+def lower_set(charset: str, rom: str = "") -> bool:
+    """Does it use the lower / upper case ROM set? rom: "upper", "lower" or ""
+    (automatic: the text choices use lower / upper case)."""
+    if rom:
+        return rom == "lower"
     return charset in ("text", "chars")
+
+
+def _text_codes(lower: bool) -> np.ndarray:
+    return _TEXT_LOWER if lower else _TEXT_UPPER
 
 
 @lru_cache(maxsize=2)
@@ -84,26 +95,33 @@ def glyphs(lower: bool = False) -> np.ndarray:
     return np.unpackbits(g).reshape(256, 64).astype(np.float32)
 
 
-@lru_cache(maxsize=4)
-def allowed(charset: str) -> np.ndarray:
-    """The screen codes a character set may use (sorted)."""
+@lru_cache(maxsize=16)
+def allowed(charset: str, lower: bool | None = None) -> np.ndarray:
+    """The screen codes a character choice may use (sorted). lower: the ROM set
+    (None: the automatic one of the choice)."""
+    if lower is None:
+        lower = lower_set(charset)
+    text = _text_codes(lower)
     if charset in ("all", "full"):
         return np.arange(256)
     if charset == "text":
-        return np.concatenate([_TEXT_LOWER, _TEXT_LOWER + 128])
+        return np.concatenate([text, text + 128])
     if charset == "chars":
-        return _TEXT_LOWER.copy()
+        return text.copy()
     raise ValueError(f"unknown character set {charset}")
 
 
-@lru_cache(maxsize=4)
-def penalty(charset: str) -> np.ndarray:
+@lru_cache(maxsize=16)
+def penalty(charset: str, lower: bool | None = None) -> np.ndarray:
     """(256,) cost factor per screen code: 1, or more for graphics ("full")."""
+    if lower is None:
+        lower = lower_set(charset)
     f = np.ones(256, np.float32)
     if charset == "full":
         text = np.zeros(256, bool)
-        text[_TEXT_UPPER] = True
-        text[_TEXT_UPPER + 128] = True
+        t = _text_codes(lower)
+        text[t] = True
+        text[t + 128] = True
         f[~text] = 1.0 + TEXT_FOCUS
     return f
 
@@ -148,7 +166,7 @@ def _features(x: np.ndarray) -> np.ndarray:
 
 @lru_cache(maxsize=8)
 def _glyph_features(lower: bool, charset: str) -> tuple[np.ndarray, np.ndarray]:
-    codes = allowed(charset)
+    codes = allowed(charset, lower)
     f = _features(glyphs(lower)[codes]).astype(np.float32)
     return f, (f * f).sum(1)
 
@@ -170,15 +188,15 @@ def brightness(rgb: np.ndarray, fg: int, bg: int) -> np.ndarray:
 
 
 def _convert_shade(rgb: np.ndarray, prev: tuple | None, stability: float, charset: str,
-                   fg: int, bg: int) -> tuple[np.ndarray, np.ndarray]:
-    lower = lower_set(charset)
-    codes = allowed(charset)
+                   fg: int, bg: int, rom: str = "") -> tuple[np.ndarray, np.ndarray]:
+    lower = lower_set(charset, rom)
+    codes = allowed(charset, lower)
     gf, gsq = _glyph_features(lower, charset)
     tf = _features(brightness(rgb, fg, bg))
     tsq = (tf * tf).sum(1)
     cost = tsq[:, None] + gsq[None, :] - 2.0 * (tf @ gf.T)    # (1000, n) >= 0
     if charset == "full":
-        cost = cost * penalty(charset)[codes][None, :]
+        cost = cost * penalty(charset, lower)[codes][None, :]
     best = cost.argmin(1)
     best_cost = cost[np.arange(1000), best]
     chars = codes[best].astype(np.uint8)
@@ -197,16 +215,17 @@ def _convert_shade(rgb: np.ndarray, prev: tuple | None, stability: float, charse
 
 def convert_frame(rgb: np.ndarray, prev: tuple | None = None,
                   stability: float = 8.0, charset: str = "all", scheme: str = "colour",
-                  fg: int = DEFAULT_FG, bg: int = DEFAULT_BG) -> tuple[np.ndarray, np.ndarray]:
+                  fg: int = DEFAULT_FG, bg: int = DEFAULT_BG,
+                  rom: str = "") -> tuple[np.ndarray, np.ndarray]:
     """rgb (200, 320, 3) 0..255 (colour adjustments already applied).
 
     Returns (chars, colours), each (25, 40) uint8. prev: (chars, colours) of
     the previous frame for the stability rule. ("mono": the colours are all fg.)
     """
     if scheme == "shade":
-        return _convert_shade(rgb, prev, stability, charset, fg, bg)
-    lower = lower_set(charset)
-    codes = allowed(charset)
+        return _convert_shade(rgb, prev, stability, charset, fg, bg, rom)
+    lower = lower_set(charset, rom)
+    codes = allowed(charset, lower)
     px = rgb.astype(np.float32).reshape(25, 8, 40, 8, 3).transpose(0, 2, 1, 3, 4)
     px = px.reshape(1000, 64, 3)
     D = _distances(px)                                     # (1000, 64, 16)
@@ -219,7 +238,7 @@ def convert_frame(rgb: np.ndarray, prev: tuple | None = None,
     cand = fgs[np.argsort(lower_b, axis=1)[:, :k_n]]      # (1000, K) colour numbers
     delta = np.take_along_axis(D, cand[:, None, :], axis=2) - dbg[..., None]  # (1000,64,K)
     G = glyphs(lower)[codes]                               # (n, 64)
-    pen = penalty(charset)[codes]
+    pen = penalty(charset, lower)[codes]
     dots = np.einsum("cpk,gp->ckg", delta, G, optimize=True)
     cost = base[:, None, None] + dots
     if (pen > 1).any():

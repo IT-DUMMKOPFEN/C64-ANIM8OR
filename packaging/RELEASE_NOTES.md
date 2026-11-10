@@ -49,6 +49,8 @@ app and choose *Open*, or allow it in *System Settings › Privacy & Security*.
 - **Two more packers**: DELTA (TURBO against the last frame, with runs:
   about 30 % smaller, still fast) and DELTA + Huffman (nibble code: about
   half of TURBO, nearly ACX size, decodes faster than ACX)
+- **PETSCII character set selectable**: upper case + graphics or lower + upper
+  case, with every character choice and colour scheme.
 - **Quick image preview**: while the film does not play, image changes are
   calculated only for the frame on screen; "Apply to the whole film" (or
   Play) calculates the film.

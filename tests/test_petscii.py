@@ -53,6 +53,50 @@ class ShadeTest(unittest.TestCase):
         self.assertGreater((b8[0] == a[0]).mean(), (b0[0] == a[0]).mean())
 
 
+class RomSetTest(unittest.TestCase):
+    def test_every_choice_with_either_set(self):
+        img = gradient()
+        for cs in petscii.CHARSETS:
+            for rom in petscii.ROMS:
+                lower = rom == "lower"
+                codes = petscii.allowed(cs, lower)
+                for scheme in ("colour", "shade"):
+                    ch, _ = petscii.convert_frame(img, None, 0, cs, scheme, LIGHT_BLUE, BLUE,
+                                                  rom)
+                    self.assertTrue(np.isin(ch, codes).all(), (cs, rom, scheme))
+
+    def test_text_codes_per_set(self):
+        # upper case set: 65-90 are graphics; lower case set: they are A-Z
+        self.assertNotIn(65, petscii.allowed("chars", False))
+        self.assertIn(65, petscii.allowed("chars", True))
+        self.assertEqual(petscii.allowed("all", True).size, 256)
+        # "full": in the lower case set A-Z (65-90) count as text
+        self.assertEqual(petscii.penalty("full", True)[65], 1.0)
+        self.assertGreater(petscii.penalty("full", False)[65], 1.0)
+
+    def test_the_sets_look_different(self):
+        rng = np.random.default_rng(5)
+        img = np.repeat(np.repeat(rng.integers(0, 256, (25, 40, 1)), 8, 0), 8, 1)
+        img = np.repeat(img, 3, 2).astype(np.float32)
+        img += rng.normal(0, 40, img.shape).astype(np.float32)
+        a, _ = petscii.convert_frame(np.clip(img, 0, 255), None, 0, "all", "shade", 1, 0,
+                                     "upper")
+        b, _ = petscii.convert_frame(np.clip(img, 0, 255), None, 0, "all", "shade", 1, 0,
+                                     "lower")
+        self.assertGreater((a != b).mean(), 0.05)
+
+    def test_automatic_is_as_before(self):
+        self.assertTrue(petscii.lower_set("text"))
+        self.assertFalse(petscii.lower_set("all"))
+        self.assertTrue(petscii.lower_set("all", "lower"))
+        self.assertFalse(petscii.lower_set("chars", "upper"))
+        s = project.Settings(packer="acx", colours="petscii", petscii_set="all",
+                             petscii_rom="lower")
+        self.assertTrue(s.look["lower"])
+        with self.assertRaises(ValueError):
+            project.Settings(packer="acx", colours="petscii", petscii_rom="x")
+
+
 class SettingsTest(unittest.TestCase):
     def test_shade_uses_the_one_colour_player(self):
         s = project.Settings(packer="turbo", colours="petscii", petscii_scheme="shade",
