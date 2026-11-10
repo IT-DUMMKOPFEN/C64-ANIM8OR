@@ -32,6 +32,11 @@ app and choose *Open*, or allow it in *System Settings › Privacy & Security*.
   picture; ACME source of the cartridge and the data as separate files.
   The sound is played by an NMI straight from its own cartridge banks, so it
   never stutters, even if a frame is too heavy for the C64
+- **Better sound**: compression, noise reduction, treble, low cut, normalise,
+  volume and silent pauses; plain rounding instead of noise shaping (4 dB
+  less audible noise), silence without hiss; **preview** for 6581, 8580 and
+  the source; the player detects the SID and uses the 8580 digi fix only on
+  the 8580
 - **Speed check** (ACX): the app simulates the C64 and says whether it keeps up
 - **Nibble packer on the cartridge** too (black/white, full or quarter blocks)
 - **16-colour PETSCII**: all 256 characters of the C64 × 16 colours per cell,

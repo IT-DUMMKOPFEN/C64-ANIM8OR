@@ -15,9 +15,9 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDoubleSpinBo
 
 from .. import APP_NAME, AUTHOR, STATUS, VERSION
 from ..core import export as exporter
-from ..core import packer, project, video
+from ..core import audio, packer, project, video
 from ..core.imageproc import Adjustments, preview_adjusted, symbols_to_rgb
-from . import theme
+from . import soundplay, theme
 from .dialogs import HelpDialog, InfoDialog
 from .tasks import Task, TaskRunner
 from .widgets import LabeledSlider, Pane, bits_to_qimage, pil_to_qimage, rgb_to_qimage
@@ -123,6 +123,15 @@ class MainWindow(QMainWindow):
         saved = self.settings_store.value("sound")
         if saved in project.SOUNDS:
             self.set_sound(saved)
+        try:
+            v = str(self.settings_store.value("sound_fx", "")).split("|")
+            if len(v) == 7:
+                self.set_sound_fx(audio.SoundFx(
+                    volume_db=float(v[0]), normalize=bool(int(v[1])), compress=int(v[2]),
+                    denoise=int(v[3]), highpass=int(v[4]), treble_db=float(v[5]),
+                    gate=bool(int(v[6]))))
+        except (ValueError, TypeError):
+            pass
         saved = self.settings_store.value("colours")
         if saved in project.COLOUR_MODES:
             self.set_colours(saved)
@@ -279,9 +288,76 @@ class MainWindow(QMainWindow):
         self.sound_hint = QLabel("")
         self.sound_hint.setObjectName("muted")
         self.sound_hint.setWordWrap(True)
+        self.sound_hint.setMinimumHeight(self.sound_hint.fontMetrics().height() * 2 + 4)
         v.addWidget(self.target_combo)
         v.addWidget(self.sound_combo)
         v.addWidget(self.sound_hint)
+        pl.addWidget(g)
+
+        # ---- the sound: preparation and preview ----
+        g = QGroupBox("Sound")
+        self.sound_box = g
+        v = QVBoxLayout(g)
+        self.s_volume = LabeledSlider("Volume", -12, 12, 0, "{:+d} dB",
+                                      tooltip="After normalising: louder (some peaks are "
+                                              "clipped) or quieter")
+        self.s_compress = LabeledSlider("Compression", 0, 100, 50, "{:d} %",
+                                        tooltip="Lifts quiet passages above the 4-bit steps - "
+                                                "the most important setting against noise")
+        self.s_denoise = LabeledSlider("Noise reduction", 0, 100, 0, "{:d} %",
+                                       tooltip="Removes steady background noise (hiss, hum) "
+                                               "of the source; too much sounds hollow")
+        self.s_treble = LabeledSlider("Treble", 0, 9, 3, "+{:d} dB",
+                                      tooltip="More treble above about 1.5 kHz: clearer speech")
+        self.hp_combo = QComboBox()
+        for hz in audio.HIGHPASS:
+            self.hp_combo.addItem("Low cut: off" if not hz else f"Low cut: below {hz} Hz", hz)
+        self.hp_combo.setCurrentIndex(audio.HIGHPASS.index(audio.SoundFx().highpass))
+        self.hp_combo.setToolTip("Removes rumble and hum below this frequency")
+        self.norm_cb = QCheckBox("Normalise (as loud as possible)")
+        self.norm_cb.setChecked(True)
+        self.gate_cb = QCheckBox("Silent pauses (no hiss)")
+        self.gate_cb.setChecked(True)
+        for w in (self.s_volume, self.s_compress, self.s_denoise, self.s_treble):
+            w.valueChanged.connect(self._fx_changed)
+            v.addWidget(w)
+        self.hp_combo.currentIndexChanged.connect(self._fx_changed)
+        self.norm_cb.toggled.connect(self._fx_changed)
+        self.gate_cb.toggled.connect(self._fx_changed)
+        v.addWidget(self.hp_combo)
+        v.addWidget(self.norm_cb)
+        v.addWidget(self.gate_cb)
+        row = QHBoxLayout()
+        self.play6581_btn = QPushButton("▶ 6581")
+        self.play6581_btn.setToolTip("Listen: the C64 sound on the old SID (6581)")
+        self.play8580_btn = QPushButton("▶ 8580")
+        self.play8580_btn.setToolTip("Listen: the C64 sound on the new SID (8580, with the "
+                                     "digi fix)")
+        self.playsrc_btn = QPushButton("▶ Source")
+        self.playsrc_btn.setToolTip("Listen: the original sound of the range")
+        self.stop_btn = QPushButton("■")
+        self.stop_btn.setToolTip("Stop")
+        self.play6581_btn.clicked.connect(lambda: self.play_sound("6581"))
+        self.play8580_btn.clicked.connect(lambda: self.play_sound("8580"))
+        self.playsrc_btn.clicked.connect(lambda: self.play_sound("source"))
+        self.stop_btn.clicked.connect(soundplay.stop)
+        for b in (self.play6581_btn, self.play8580_btn, self.playsrc_btn, self.stop_btn):
+            row.addWidget(b)
+        v.addLayout(row)
+        row = QHBoxLayout()
+        self.savewav_btn = QPushButton("Save WAV …")
+        self.savewav_btn.setToolTip("Save the C64 sound (8580) as a WAV file")
+        self.savewav_btn.clicked.connect(self.save_sound_wav)
+        self.fxreset_btn = QPushButton("Defaults")
+        self.fxreset_btn.clicked.connect(self.reset_fx)
+        row.addWidget(self.savewav_btn)
+        row.addWidget(self.fxreset_btn)
+        v.addLayout(row)
+        self.fx_hint = QLabel("The C64 finds out which SID it has: the old 6581 plays the "
+                              "samples as they are, the new 8580 gets the digi fix.")
+        self.fx_hint.setObjectName("muted")
+        self.fx_hint.setWordWrap(True)
+        v.addWidget(self.fx_hint)
         pl.addWidget(g)
 
         g = QGroupBox("Packer and colours")
@@ -593,7 +669,86 @@ class MainWindow(QMainWindow):
                                 packer=self.packer(), colours=self.colours(),
                                 target=self.target(), sound=self.sound(),
                                 stability=float(self.stability_spin.value()),
-                                steady=int(self.steady_combo.currentData() or 1))
+                                steady=int(self.steady_combo.currentData() or 1),
+                                fx=self.sound_fx())
+
+    def sound_fx(self) -> audio.SoundFx:
+        return audio.SoundFx(volume_db=float(self.s_volume.value()),
+                             normalize=self.norm_cb.isChecked(),
+                             compress=self.s_compress.value(),
+                             denoise=self.s_denoise.value(),
+                             highpass=int(self.hp_combo.currentData() or 0),
+                             treble_db=float(self.s_treble.value()),
+                             gate=self.gate_cb.isChecked())
+
+    def set_sound_fx(self, fx: audio.SoundFx) -> None:
+        self._updating = True
+        self.s_volume.setValue(int(round(fx.volume_db)))
+        self.s_compress.setValue(fx.compress)
+        self.s_denoise.setValue(fx.denoise)
+        self.s_treble.setValue(int(round(fx.treble_db)))
+        self.hp_combo.setCurrentIndex(audio.HIGHPASS.index(fx.highpass))
+        self.norm_cb.setChecked(fx.normalize)
+        self.gate_cb.setChecked(fx.gate)
+        self._updating = False
+        self._fx_changed()
+
+    def reset_fx(self) -> None:
+        self.set_sound_fx(audio.SoundFx())
+
+    def _fx_changed(self, *_args) -> None:
+        """Only the sound changes: no new conversion of the picture."""
+        if self._updating:
+            return
+        fx = self.sound_fx()
+        self.settings_store.setValue("sound_fx", "|".join(
+            str(x) for x in (fx.volume_db, int(fx.normalize), fx.compress, fx.denoise,
+                             fx.highpass, fx.treble_db, int(fx.gate))))
+        r = self.result
+        if r is None or self.clip is None:
+            return
+        import dataclasses
+        s = dataclasses.replace(r.settings, fx=fx)
+        snd = r.sound
+        if r.sound is not None:
+            try:
+                snd = project.sound_for(self.clip, s, len(r.bits))
+            except audio.AudioError:
+                snd = None
+        self.result = dataclasses.replace(r, settings=s, sound=snd)
+
+    def _sound_ready(self) -> bool:
+        r = self.result
+        return r is not None and self.clip is not None and r.settings.sound != "off" \
+            and r.sound is not None
+
+    def play_sound(self, which: str) -> None:
+        if not self._sound_ready():
+            self.statusBar().showMessage("No sound: choose the EasyFlash cartridge and a "
+                                         "sound rate (the file must have sound).", 6000)
+            return
+        r = self.result
+        try:
+            wav = project.sound_preview(self.clip, r.settings, len(r.bits),
+                                        sid=which if which != "source" else "8580",
+                                        original=which == "source")
+        except audio.AudioError as e:
+            self.statusBar().showMessage(str(e), 6000)
+            return
+        if not soundplay.play(wav):
+            self.statusBar().showMessage("No audio player found (Linux: install pulseaudio-"
+                                         "utils, pipewire or alsa-utils). Use 'Save WAV'.",
+                                         8000)
+
+    def save_sound_wav(self) -> None:
+        if not self._sound_ready():
+            return
+        name, _ = QFileDialog.getSaveFileName(self, "Save the C64 sound", "c64_sound.wav",
+                                              "WAV (*.wav)")
+        if not name:
+            return
+        r = self.result
+        Path(name).write_bytes(project.sound_preview(self.clip, r.settings, len(r.bits)))
 
     def quality(self) -> str:
         return self.quality_combo.currentData() or project.DEFAULT_QUALITY
@@ -643,13 +798,14 @@ class MainWindow(QMainWindow):
         ef = self.target() == "easyflash"
         has_audio = bool(self.clip is not None and getattr(self.clip, "has_audio", False))
         self.sound_combo.setEnabled(ef and has_audio)
+        self.sound_box.setEnabled(ef and has_audio and self.sound() != "off")
         if not ef:
             self.sound_hint.setText("Sound is possible on the EasyFlash cartridge.")
         elif self.clip is not None and not has_audio:
             self.sound_hint.setText("This file has no sound.")
         elif self.sound() != "off":
-            self.sound_hint.setText("4-bit samples through the SID volume, two per byte "
-                                    f"({self.sound_combo.currentText().split()[-2]} kHz).")
+            kb = audio.CPU_HZ / audio.RATES[self.sound()] / 2 / 1024
+            self.sound_hint.setText(f"4-bit samples: {kb:.1f} KB per second.")
         else:
             self.sound_hint.setText("")
         model = self.colours_combo.model()

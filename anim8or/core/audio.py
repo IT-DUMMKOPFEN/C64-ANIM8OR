@@ -1,14 +1,24 @@
 """Sound for the EasyFlash cartridge: import, C64 timing and 4-bit samples.
 
-The C64 plays the sound through the SID's master volume ($d418, 16 levels):
-all three voices output a constant level and the volume scales it. Measured
-with reSID-fp, this gives a clean, almost linear 4-bit output on the 6581 and
-on the 8580 (the "8-bit" $d418 tricks with the filter bits switched between
-levels in this model are worse than plain 4 bit, so they are not used).
+The C64 plays the sound through the SID's master volume ($d418, 16 levels).
+The player finds out which SID is in the C64: the old 6581 has a constant
+level at its output, so the volume alone makes the sound; on the new 8580 it
+switches on the "8580 digi fix" (all three voices output a constant level
+that the volume scales) - without it the 8580 would be almost silent.
 
-The samples are made from the source sound at full quality, reduced to 4 bit
-with noise shaping (the rounding error is fed back, which moves the noise to
-high frequencies where it is heard less), and stored two per byte.
+Measured with reSID-fp, the SID cannot do better than these 16 levels: the
+known "8-bit" tricks (pulse width modulation, the filter and voice-3-off
+bits switched together with the volume) gave no real gain in this model
+(PWM was worse, the 32 combinations of volume and voice 3 only +3 dB).
+
+So the gain must come from the sound itself (process()): high-pass (rumble
+and hum), noise reduction (spectral gating), more treble (the C64 output
+sounds dull), compression (quiet passages are lifted above the 4-bit steps),
+normalisation, a gate that makes pauses really silent, and plain rounding to
+16 levels. (Noise shaping, which moves the rounding noise to high
+frequencies, is 4 dB worse here: at 4-8 kHz those frequencies are 2-4 kHz,
+where the ear is most sensitive.) Silence is level 8 exactly, so pauses do
+not hiss. The samples are stored two per byte.
 
 TIMING. The player shows a new tick every 50/fps raster frames of 19656
 cycles; on the C64 (985248 cycles per second) the film therefore runs a tiny
@@ -21,6 +31,7 @@ in step for any length.
 from __future__ import annotations
 
 import math
+from dataclasses import dataclass
 from typing import Optional
 
 import numpy as np
@@ -34,6 +45,40 @@ SOURCE_CYCLES_PER_S = RASTER_CYCLES * VSYNC_HZ      # 982800: C64 cycles per fil
 RATES = {"4k": 246, "6k": 164, "8k": 123}
 RATE_TEXT = {"4k": "4 kHz", "6k": "6 kHz", "8k": "8 kHz"}
 SILENCE = 8                         # the middle level
+
+
+# The output level of the 16 volume settings, measured with reSID-fp (0..1):
+# the 6581 without, the 8580 with the digi fix. For the preview.
+SID_LEVELS = {
+    "6581": (0.0, 0.0849, 0.1669, 0.2462, 0.3226, 0.3962, 0.4674, 0.5362, 0.6025,
+             0.6662, 0.7276, 0.7867, 0.8434, 0.8979, 0.95, 1.0),
+    "8580": (0.0, 0.0696, 0.1389, 0.2077, 0.2756, 0.3433, 0.4105, 0.4773, 0.5439,
+             0.61, 0.6754, 0.7409, 0.8059, 0.8711, 0.9355, 1.0),
+}
+
+HIGHPASS = (0, 60, 120, 250)        # Hz; 0 = off
+
+
+@dataclass(frozen=True)
+class SoundFx:
+    """How the sound is prepared before it becomes 4-bit samples."""
+    volume_db: float = 0.0          # -12 .. +12, after normalising
+    normalize: bool = True          # the loudest part (99.9 %) to full scale
+    compress: int = 50              # 0 .. 100: lift quiet passages
+    denoise: int = 0                # 0 .. 100: noise reduction (spectral gating)
+    highpass: int = 60              # Hz (HIGHPASS), removes rumble and hum
+    treble_db: float = 3.0          # 0 .. 9: more treble above about 1.5 kHz
+    gate: bool = True               # pauses become real silence (no hiss)
+
+    def __post_init__(self):
+        if not -24 <= self.volume_db <= 24 or not 0 <= self.compress <= 100 \
+                or not 0 <= self.denoise <= 100 or self.highpass not in HIGHPASS \
+                or not 0 <= self.treble_db <= 12:
+            raise ValueError("bad sound settings")
+
+
+RAW_FX = SoundFx(volume_db=0.0, normalize=True, compress=0, denoise=0, highpass=0,
+                 treble_db=0.0, gate=False)
 
 
 class AudioError(Exception):
@@ -117,34 +162,153 @@ def load(path: str, start: float, seconds: float, period: int) -> np.ndarray:
     return out
 
 
-def to_4bit(x: np.ndarray, gain_db: float = 0.0) -> np.ndarray:
-    """Floats -1..1 -> levels 0..15 with normalisation and noise shaping."""
+def _stft(x: np.ndarray, n: int, hop: int) -> np.ndarray:
+    pad = np.concatenate([np.zeros(n), x, np.zeros(n + hop)])
+    frames = (pad.size - n) // hop + 1
+    idx = np.arange(n)[None, :] + hop * np.arange(frames)[:, None]
+    return np.fft.rfft(pad[idx] * np.hanning(n), axis=1)
+
+
+def _istft(X: np.ndarray, n: int, hop: int, length: int) -> np.ndarray:
+    w = np.hanning(n)
+    frames = X.shape[0]
+    out = np.zeros(hop * (frames - 1) + n)
+    norm = np.zeros_like(out)
+    y = np.fft.irfft(X, n=n, axis=1) * w
+    for i in range(frames):                       # (frames are few: hop = n / 4)
+        out[i * hop:i * hop + n] += y[i]
+        norm[i * hop:i * hop + n] += w * w
+    out /= np.maximum(norm, 1e-9)
+    return out[n:n + length]
+
+
+def _spectral(x: np.ndarray, rate: float, fx: SoundFx) -> np.ndarray:
+    """High-pass, treble and noise reduction, in the frequency domain."""
+    if not fx.highpass and not fx.treble_db and not fx.denoise:
+        return x
+    n = 256 if rate < 12000 else 512
+    hop = n // 4
+    X = _stft(x, n, hop)
+    f = np.fft.rfftfreq(n, 1 / rate)
+    g = np.ones(f.size)
+    if fx.highpass:
+        g *= np.clip((f / fx.highpass) ** 2, 0, 1)            # 12 dB per octave
+    if fx.treble_db:
+        t = np.clip((f - 800) / 1700, 0, 1)                    # 0.8 .. 2.5 kHz
+        g *= 1 + (10 ** (fx.treble_db / 20) - 1) * t * t * (3 - 2 * t)
+    X = X * g[None, :]
+    if fx.denoise:
+        p = np.abs(X) ** 2
+        # the noise floor: the 15 % percentile of a noise bin's power is 0.16
+        # times its mean (exponential distribution)
+        noise = np.percentile(p, 15, axis=0)[None, :] / 0.1625
+        k = 1 + 3 * fx.denoise / 100                           # how hard
+        floor = 10 ** (-(6 + 14 * fx.denoise / 100) / 20)      # -6 .. -20 dB
+        mask = np.clip(1 - k * noise / np.maximum(p, 1e-12), floor, 1)
+        # smooth in time: no "musical noise"
+        for i in range(1, mask.shape[0]):
+            mask[i] = np.maximum(mask[i], 0.6 * mask[i - 1])
+        X = X * mask
+    return _istft(X, n, hop, x.size)
+
+
+def _block_rms(x: np.ndarray, block: int) -> np.ndarray:
+    m = x.size // block * block
+    b = x[:m].reshape(-1, block)
+    r = np.sqrt(np.mean(b * b, axis=1))
+    if x.size > m:
+        r = np.append(r, np.sqrt(np.mean(x[m:] ** 2)))
+    return r
+
+
+def _smooth(env: np.ndarray, attack: float, release: float) -> np.ndarray:
+    out = np.empty_like(env)
+    e = env[0] if env.size else 0.0
+    for i, v in enumerate(env.tolist()):
+        e = e + (v - e) * (attack if v > e else release)
+        out[i] = e
+    return out
+
+
+def process(x: np.ndarray, period: int, fx: SoundFx = SoundFx()) -> np.ndarray:
+    """The sound (floats, one value per C64 sample) made ready for 4 bit:
+    filters, noise reduction, compression, normalising, volume, gate.
+    Returns floats -1..1."""
     x = np.asarray(x, dtype=np.float64)
     if x.size == 0:
-        return np.zeros(0, np.uint8)
+        return x
+    rate = CPU_HZ / period
     x = x - np.mean(x)
-    peak = np.percentile(np.abs(x), 99.9)
-    if peak > 1e-6:
-        x = x * (0.98 / peak)
-    x = x * 10 ** (gain_db / 20)
-    v = np.clip((x + 1.0) * 7.5, 0.0, 15.0)
-    out = np.empty(v.size, np.uint8)
-    err = 0.0
-    vl = v.tolist()
-    for i, s in enumerate(vl):
-        t = s - err                                  # first-order noise shaping
-        q = int(t + 0.5)
-        if q < 0:
-            q = 0
-        elif q > 15:
-            q = 15
-        err = q - t
-        if err > 1.0:
-            err = 1.0
-        elif err < -1.0:
-            err = -1.0
-        out[i] = q
-    return out
+    x = _spectral(x, rate, fx)
+    block = max(1, int(rate * 0.005))                          # 5 ms
+    if fx.compress:
+        env = _block_rms(x, block)
+        env = _smooth(env, 0.5, 0.03)                          # fast up, slow down
+        peak = max(np.percentile(env, 99.5), 1e-9)
+        lvl = 20 * np.log10(np.maximum(env / peak, 1e-6))      # dB below the loud parts
+        s = fx.compress / 100
+        thr = -6 - 18 * s
+        ratio = 1 + 5 * s
+        gain_db = np.where(lvl > thr, -(lvl - thr) * (1 - 1 / ratio), 0.0)
+        gain_db += (-thr) * (1 - 1 / ratio)                    # make-up: quiet parts up
+        gain_db = np.minimum(gain_db, 24 * s)                  # never more than this
+        gain_db[lvl < -55] = 0                                 # (do not lift the noise)
+        g = 10 ** (gain_db / 20)
+        pos = (np.arange(g.size) + 0.5) * block
+        x = x * np.interp(np.arange(x.size), pos, g)
+    if fx.normalize:
+        peak = np.percentile(np.abs(x), 99.9)
+        if peak > 1e-6:
+            x = x * (0.98 / peak)
+    x = x * 10 ** (fx.volume_db / 20)
+    if fx.gate:
+        env = _smooth(_block_rms(x, block), 0.5, 0.2)
+        thr = max(np.percentile(np.abs(x), 99.9), 1e-6) * 10 ** (-48 / 20)
+        open_ = (env > thr).astype(float)
+        # hold open for 100 ms after the sound, fade in 10 ms
+        hold = max(1, int(0.1 * rate / block))
+        open_ = np.convolve(open_, np.ones(hold), mode="full")[:open_.size] > 0
+        g = _smooth(open_.astype(float), 0.5, 0.5)
+        pos = (np.arange(g.size) + 0.5) * block
+        x = x * np.interp(np.arange(x.size), pos, g)
+    return np.clip(x, -1.0, 1.0)
+
+
+def to_4bit(x: np.ndarray, gain_db: float = 0.0) -> np.ndarray:
+    """Floats -1..1 (from process()) -> levels 0..15. Plain rounding, silence
+    is exactly level 8."""
+    x = np.asarray(x, dtype=np.float64) * 10 ** (gain_db / 20)
+    if x.size == 0:
+        return np.zeros(0, np.uint8)
+    return np.clip(np.floor(8 + 7.75 * x + 0.5), 0, 15).astype(np.uint8)    # all 16 levels
+
+
+def preview(levels: np.ndarray, period: int, sid: str = "8580",
+            rate: int = 44100) -> np.ndarray:
+    """What the C64 plays: the 16 levels of the SID (measured), held for one
+    sample period each, at `rate` Hz, as floats -1..1."""
+    lv = np.asarray(SID_LEVELS[sid])[np.asarray(levels, np.int64)]
+    t = np.arange(int(len(lv) * period / CPU_HZ * rate)) * (CPU_HZ / period / rate)
+    y = lv[np.minimum(t.astype(np.int64), len(lv) - 1)]
+    y = y - y.mean()
+    # the C64's audio output: a gentle low-pass (about 12 kHz)
+    a = math.exp(-2 * math.pi * 12000 / rate)
+    taps = (1 - a) * a ** np.arange(48)                # (a^48 is nothing)
+    out = np.convolve(y, taps)[:y.size]
+    return np.clip(out * 1.6, -1, 1)
+
+
+def wav_bytes(y: np.ndarray, rate: int = 44100) -> bytes:
+    """Floats -1..1 -> a mono 16-bit WAV file."""
+    import io
+    import wave
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        w.writeframes((np.clip(y, -1, 1) * 32000).astype("<i2").tobytes())
+    return buf.getvalue()
 
 
 def pack(levels: np.ndarray) -> bytes:
@@ -168,9 +332,15 @@ def samples_for_ticks(ticks: int, fps: int, period: int) -> int:
     return int(math.ceil(ticks * tick_cycles(fps) / period))
 
 
-def prepare(path: str, start: float, ticks: int, fps: int, period: int,
-            gain_db: float = 0.0) -> Optional[bytes]:
-    """The packed 4-bit sound for an animation of `ticks` ticks."""
+def prepare_levels(path: str, start: float, ticks: int, fps: int, period: int,
+                   fx: SoundFx = SoundFx()) -> np.ndarray:
+    """The 4-bit levels (0..15) for an animation of `ticks` ticks."""
     n = samples_for_ticks(ticks, fps, period)
     x = load(path, start, n * period / SOURCE_CYCLES_PER_S, period)[:n]
-    return pack(to_4bit(x, gain_db))
+    return to_4bit(process(x, period, fx))
+
+
+def prepare(path: str, start: float, ticks: int, fps: int, period: int,
+            fx: SoundFx = SoundFx()) -> Optional[bytes]:
+    """The packed 4-bit sound for an animation of `ticks` ticks."""
+    return pack(prepare_levels(path, start, ticks, fps, period, fx))

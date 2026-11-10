@@ -115,6 +115,7 @@ class Settings:
     colours: str = DEFAULT_COLOURS        # "bw", "grey" or "colour"
     target: str = DEFAULT_TARGET          # "prg" or "easyflash"
     sound: str = DEFAULT_SOUND            # "off", "4k", "6k", "8k" (EasyFlash only)
+    fx: audio.SoundFx = field(default_factory=audio.SoundFx)   # how the sound is prepared
 
     def __post_init__(self):
         if self.packer not in PACKERS or self.colours not in COLOUR_MODES \
@@ -337,13 +338,39 @@ def sound_for(clip: SourceClip, s: Settings, ticks: int) -> bytes | None:
     """The packed 4-bit samples for the animation, or None (no sound wanted / none in the file)."""
     if s.sound == "off" or not getattr(clip, "has_audio", False) or ticks == 0:
         return None
+    return audio.pack(sound_levels(clip, s, ticks))
+
+
+def source_sound(clip: SourceClip, s: Settings, ticks: int) -> np.ndarray:
+    """The sound of the range as it is in the file, one value per C64 sample
+    (cached: changing the sound settings does not read the file again)."""
     start, _ = effective_range(clip, s)
-    key = (clip.path, round(start, 4), ticks, s.fps, s.period)
+    n = audio.samples_for_ticks(ticks, s.fps, s.period)
+    key = (clip.path, round(start, 4), n, s.period)
     if key not in _sound_cache:
         if len(_sound_cache) > 4:
             _sound_cache.clear()
-        _sound_cache[key] = audio.prepare(clip.path, start, ticks, s.fps, s.period)
+        _sound_cache[key] = audio.load(clip.path, start,
+                                       n * s.period / audio.SOURCE_CYCLES_PER_S, s.period)[:n]
     return _sound_cache[key]
+
+
+def sound_levels(clip: SourceClip, s: Settings, ticks: int) -> np.ndarray:
+    """The 4-bit levels the C64 plays."""
+    return audio.to_4bit(audio.process(source_sound(clip, s, ticks), s.period, s.fx))
+
+
+def sound_preview(clip: SourceClip, s: Settings, ticks: int, sid: str = "8580",
+                  original: bool = False) -> bytes:
+    """A WAV file: how the sound will sound on the C64 (or the original)."""
+    if original:
+        x = source_sound(clip, s, ticks)
+        rate = audio.CPU_HZ / s.period
+        t = np.arange(int(x.size / rate * 44100)) * (rate / 44100)
+        y = np.interp(t, np.arange(x.size), x)
+        peak = max(np.abs(y).max(), 1e-6)
+        return audio.wav_bytes(y / peak * 0.9)
+    return audio.wav_bytes(audio.preview(sound_levels(clip, s, ticks), s.period, sid))
 
 
 def convert(clip: SourceClip, s: Settings) -> Result:

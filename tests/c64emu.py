@@ -259,6 +259,7 @@ class EfRun:
     shown: list = field(default_factory=list)
     d418: list = field(default_factory=list)          # (cycle, value) of every write
     colours: list = field(default_factory=list)       # colour RAM at every switch
+    d404: list = field(default_factory=list)          # writes to voice 1 control
     nmis: int = 0
     question_at: int = -1
     question_text: bytes = b""
@@ -268,7 +269,7 @@ class EfRun:
     visible_changed_midframe: int = 0
 
 
-def run_ef(crt: bytes, irqs: int, key: str | None = None, max_cycles: int | None = None) -> EfRun:
+def run_ef(crt: bytes, irqs: int, sid: str = "8580", key: str | None = None, max_cycles: int | None = None) -> EfRun:
     """Plug the cartridge in and switch on. Stops after `irqs` raster IRQs
     (or the answer to the question at the end)."""
     from py65.memory import ObservableMemory
@@ -368,6 +369,20 @@ def run_ef(crt: bytes, irqs: int, key: str | None = None, max_cycles: int | None
     mem.subscribe_to_write([0xD418], w_d418)
     mem.subscribe_to_write([0xDD04, 0xDD05, 0xDD0D, 0xDD0E], w_dd)
     mem.subscribe_to_read([0xDD0D], r_dd0d)
+
+    def r_d012(a):                          # the raster line (63 cycles each)
+        return (m.processorCycles // 63) % 312 & 0xFF
+
+    def r_d41b(a):                          # SID detection: "6581" or "8580"
+        return 3 if sid == "6581" else 2
+
+    def w_d404(a, v):
+        res.d404.append(v)
+        return None
+
+    mem.subscribe_to_write([0xD404], w_d404)
+    mem.subscribe_to_read([0xD012], r_d012)
+    mem.subscribe_to_read([0xD41B], r_d41b)
     m = MPU(memory=mem)
     res = EfRun()
     raw[1] = 0x37

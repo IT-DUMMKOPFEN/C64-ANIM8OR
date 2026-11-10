@@ -1831,10 +1831,13 @@ lotab:  !fill 256, 0   ;                          ... of the second cell (built 
 ; =============================================================================
 ; STEP 11 - SOUND: 4-BIT SAMPLES THROUGH THE VOLUME REGISTER
 ; =============================================================================
-; All three voices output a constant level (test bit + pulse waveform, gate
-; on, sustain 15). The master volume ($d418 bits 0-3) scales this level, so
-; writing a sample 0..15 to $d418 plays it - loud on the 6581, quieter but
-; clear on the 8580.
+; Writing a sample 0..15 to the master volume ($d418 bits 0-3) plays it.
+; The old SID (6581) has a constant level at its output, so this works as it
+; is. The new SID (8580) has almost none - its sound would be nearly silent.
+; So the player finds out which SID is in the C64 (11.1) and only on the
+; 8580 switches on the usual "8580 digi fix": all three voices output a
+; constant level (test bit + pulse waveform, gate on, sustain 15) that the
+; volume then scales.
 ;
 ; The samples are in their own banks of the cartridge, two per byte (high
 ; nibble first), from bank abank0 at $8000. A CIA 2 timer NMI plays them
@@ -1854,7 +1857,9 @@ sound_init:
 -       sta $d400,x                     ; SID silent
         dex
         bpl -
-        lda #$f0
+        jsr sid_detect                  ; 11.1: 0 = 6581, 1 = 8580
+        beq +                           ; the old SID needs nothing more
+        lda #$f0                        ; 8580 digi fix:
         sta $d406                       ; sustain 15, release 0
         sta $d40d
         sta $d414
@@ -1862,7 +1867,7 @@ sound_init:
         sta $d404                       ; a constant level on every voice
         sta $d40b
         sta $d412
-        lda #8                          ; the middle level (silence)
++       lda #8                          ; the middle level (silence)
         sta $d418
         lda abank0                      ; the first sample byte
         sta abank
@@ -1876,6 +1881,36 @@ sound_init:
         sta $0318
         lda #>nmi_hi
         sta $0319
+        rts
+
+; ---- 11.1  Which SID? ----------------------------------------------------------
+; The known method: the 8580's waveform output lags one cycle behind the
+; 6581's. Voice 3 at frequency $ffff is reset with the test bit and started
+; as a sawtooth; four cycles later $d41b reads 3 on the 6581 and 2 on the
+; 8580. (Outside the visible screen, so that no bad line stretches the four
+; cycles.) Out: A = sidmodel = 0 (6581) or 1 (8580), Z flag set for 6581.
+sid_detect:
+        lda #$ff
+-       cmp $d012                       ; wait for raster line 255
+        bne -
+        sta $d412                       ; test bit: oscillator stopped at 0
+        sta $d40e
+        sta $d40f                       ; frequency $ffff
+        lda #$20
+        sta $d412                       ; sawtooth, test bit off: it runs
+        lda $d41b                       ; 6581: 3   8580: 2
+        ldx #0
+        lsr                             ; carry 1 = 6581, 0 = 8580
+        bcs +
+        inx
++       stx sidmodel
+        lda #$08
+        sta $d412                       ; voice 3 off again
+        lda #0
+        sta $d40e
+        sta $d40f
+        sta $d412
+        lda sidmodel
         rts
 
 ; ---- the clock and the sound start together (the first frame is ready) -----
@@ -1970,6 +2005,7 @@ nmi_end:
     !error "the NMI routines must be in one page"
 }
 
+sidmodel:  !byte 0       ; 0 = 6581 (old SID), 1 = 8580 (new SID)
 timer_lo:  !byte <(@TIMER@ - 1) ; sample period in CPU cycles, minus 1
 timer_hi:  !byte >(@TIMER@ - 1)
 abank0:    !byte @ABANK@          ; the first bank of the sound

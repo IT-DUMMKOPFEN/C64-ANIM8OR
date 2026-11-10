@@ -4,8 +4,8 @@
   "target": "easyflash",
   "sound": true,
   "load_address": 2049,
-  "player_end": 7804,
-  "code_size": 5755,
+  "player_end": 7805,
+  "code_size": 5756,
   "vsync_hz": 50,
   "fps_min": 3,
   "fps_max": 25,
@@ -27,10 +27,10 @@
     }
   ],
   "sound_patch": {
-    "timer_lo": 5750,
-    "timer_hi": 5751,
-    "abank0": 5752,
-    "aend_bank": 5753,
-    "aend_hi": 5754
+    "timer_lo": 5751,
+    "timer_hi": 5752,
+    "abank0": 5753,
+    "aend_bank": 5754,
+    "aend_hi": 5755
   }
 }

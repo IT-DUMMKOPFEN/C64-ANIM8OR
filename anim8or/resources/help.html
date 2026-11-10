@@ -617,14 +617,39 @@ A small one is simply <code>acme NAME_cart.asm</code>.</td></tr>
 <!-- ================================================================== -->
 <h2><a name="sound"></a>20. Sound on the cartridge</h2>
 <p>For videos with a sound track choose <b>Sound 4, 6 or 8&nbsp;kHz</b> under
-Output. The sound is played through the SID&rsquo;s master volume ($D418): all
-three voices output a constant level (test bit + pulse, sustain&nbsp;15) and the
-volume scales it, so every write to $D418 is one 4-bit sample &ndash; loud on the
-6581 and still clearly audible on the 8580. Measured on an emulated SID, the
-&ldquo;8-bit&rdquo; tricks with the filter bits did not sound better than this
-clean 4-bit output, so the 8-bit source sound is reduced to 4&nbsp;bit with
-<b>noise shaping</b> (the rounding error is fed back and moves the noise to high
-frequencies). Two samples are stored in one byte.</p>
+Output. Every write to the SID&rsquo;s master volume ($D418) plays one 4-bit sample;
+two samples are stored in one byte.</p>
+<p><b>Which SID?</b> At the start the player finds out which SID is in the C64
+(the known method: the 8580&rsquo;s waveform output lags one cycle behind the
+6581&rsquo;s). The old <b>6581</b> has a constant level at its output, so the
+volume alone makes the sound &ndash; nothing else is changed. The new <b>8580</b>
+has almost none and would be nearly silent, so only there the player switches
+on the <b>8580 digi fix</b>: all three voices output a constant level (test bit +
+pulse, sustain&nbsp;15) that the volume scales.</p>
+<p><b>Why not 8 bit?</b> We measured the known tricks on an emulated SID
+(reSID): pulse-width modulation was clearly worse than plain 4&nbsp;bit, and the
+combinations of volume, filter and voice-3-off bits gave at most 3&nbsp;dB. The
+SID&rsquo;s 16 volume levels are the limit &ndash; so the gain has to come from the
+sound itself.</p>
+<p><b>The Sound panel</b> prepares the sound before it is reduced to 16 levels:</p>
+<table>
+<tr><td>Compression</td><td>lifts quiet passages above the 4-bit steps &ndash; the most
+important setting against noise (default 50&nbsp;%)</td></tr>
+<tr><td>Noise reduction</td><td>removes steady background noise of the source (hiss, hum)
+by spectral gating; too much sounds hollow</td></tr>
+<tr><td>Treble</td><td>more treble above about 1.5&nbsp;kHz: clearer speech</td></tr>
+<tr><td>Low cut</td><td>removes rumble and hum (60, 120 or 250&nbsp;Hz)</td></tr>
+<tr><td>Normalise, Volume</td><td>as loud as possible, then louder or quieter</td></tr>
+<tr><td>Silent pauses</td><td>quiet passages become real silence &ndash; no hiss</td></tr>
+</table>
+<p>The samples are then rounded to the 16 levels. Silence is exactly the middle
+level, so pauses do not hiss. (Noise shaping, which the earlier versions used,
+moves the rounding noise to high frequencies &ndash; but at 4&ndash;8&nbsp;kHz these
+are 2&ndash;4&nbsp;kHz, where the ear is most sensitive: measured 4&nbsp;dB worse.)</p>
+<p><b>Listen first:</b> <b>&#9654; 6581</b> and <b>&#9654; 8580</b> play the sound as the
+C64 will play it (the measured levels of each SID), <b>&#9654; Source</b> the original.
+<b>Save WAV</b> keeps the C64 sound as a file. (Linux needs paplay, pw-play,
+aplay or ffplay.)</p>
 <table>
 <tr><th>Rate</th><th>Sound per second</th><th>About (with ~0.5&nbsp;KB/s picture)</th></tr>
 <tr><td>4&nbsp;kHz</td><td>2&nbsp;KB</td><td>7&nbsp;minutes on the cartridge</td></tr>

@@ -41,6 +41,7 @@ class UiTest(unittest.TestCase):
         w.set_quality("full")
         w.ask_cb.setChecked(False)
         w.steady_combo.setCurrentIndex(0)
+        w.reset_fx()
         w.resize(1360, 860)
         w.show()
         self.app.processEvents()
@@ -256,6 +257,38 @@ class UiTest(unittest.TestCase):
             files = w.export_to(Path(d), "turbo_ef")
             self.assertEqual(files.crt.read_bytes()[:16], b"C64 CARTRIDGE   ")
         self.shot(w, "15_turbo")
+        w.close()
+
+    @unittest.skipUnless(have_module("av"), "PyAV not installed")
+    def test_sound_panel(self):
+        from anim8or.core import audio
+        from anim8or.ui import soundplay
+        w = self.make_window()
+        w.open_file(str(DATA / "clip_sound.mp4"))
+        self.assertFalse(w.sound_box.isEnabled())                 # a .prg has no sound
+        w.set_target("easyflash")
+        w.set_sound("8k")
+        if not w.clip.has_audio:
+            self.skipTest("test clip without sound")
+        self.assertTrue(w.sound_box.isEnabled())
+        before = w.result.sound
+        w.s_compress.setValue(0)
+        w.s_volume.setValue(-12)                                 # quieter: other samples
+        self.assertEqual(w.result.settings.fx.volume_db, -12)
+        self.assertNotEqual(w.result.sound, before)
+        self.assertEqual(len(w.result.sound), len(before))       # same length
+        played = []
+        old = soundplay.play
+        soundplay.play = lambda wav: played.append(wav) or True
+        try:
+            w.play_sound("6581")
+            w.play_sound("source")
+        finally:
+            soundplay.play = old
+        self.assertEqual([p[:4] for p in played], [b"RIFF", b"RIFF"])
+        self.shot(w, "16_sound")
+        w.reset_fx()
+        self.assertEqual(w.result.settings.fx, audio.SoundFx())
         w.close()
 
     def test_memory_warning_and_fit(self):
