@@ -177,6 +177,18 @@ darkens them; black and white stay as they are.</td></tr>
 <p>Then the brightness of every cell (with quarter blocks: of every point) is calculated
 (0.299&nbsp;R + 0.587&nbsp;G + 0.114&nbsp;B) and compared with the threshold.</p>
 <p><b>Reset image settings</b> sets everything back to neutral.</p>
+<p><b>Only the frame on screen while you adjust.</b> When the film is not
+playing, a change of the image settings (the sliders, invert, the threshold,
+and the PETSCII character set, scheme and colours) is only calculated for the
+frame on screen &ndash; you see the result at once, even with PETSCII and long
+films. Move the frame slider to look at other frames. The C64 pane says
+<i>&ldquo;preview of this frame&rdquo;</i>, the memory bar still shows the film
+with the old settings, and Export waits. <b>Apply to the whole film</b> (at the
+bottom and under the image settings) calculates the film; so does Play, and
+any other change (frame rate, packer, &hellip;). While the film plays, changes
+go to the whole film at once, as before. In the preview the automatic
+threshold comes from this frame alone, and the flicker filter and the PETSCII
+stability (which look at the frames before) are left out.</p>
 
 <!-- ================================================================== -->
 <h2><a name="bw"></a>7. Black and white: the threshold</h2>

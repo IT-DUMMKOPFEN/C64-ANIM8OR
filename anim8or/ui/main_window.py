@@ -138,6 +138,15 @@ class MainWindow(QMainWindow):
         self.recompute_timer.setSingleShot(True)
         self.recompute_timer.setInterval(150)
         self.recompute_timer.timeout.connect(self.recompute)
+        # image changes while the film is not playing: only the frame on screen is
+        # calculated (a preview); "Apply to the whole film" calculates the film
+        self._pending: project.Settings | None = None     # the changed settings
+        self._pending_frames: dict = {}                   # source frame -> (symbols, thr)
+        self._play_after = False
+        self.preview_timer = QTimer(self)
+        self.preview_timer.setSingleShot(True)
+        self.preview_timer.setInterval(60)
+        self.preview_timer.timeout.connect(self.show_frame)
 
         self._build_actions()
         self._build_menu_and_toolbar()
@@ -564,10 +573,10 @@ class MainWindow(QMainWindow):
         self.image_sliders = [self.s_brightness, self.s_contrast, self.s_gamma, self.s_saturation,
                               self.s_red, self.s_green, self.s_blue]
         for s in self.image_sliders:
-            s.valueChanged.connect(self._changed)
+            s.valueChanged.connect(self._image_changed)
             v.addWidget(s)
         self.invert_cb = QCheckBox("Invert (swap black and white)")
-        self.invert_cb.toggled.connect(self._changed)
+        self.invert_cb.toggled.connect(self._image_changed)
         v.addWidget(self.invert_cb)
         pl.addWidget(g)
 
@@ -580,13 +589,20 @@ class MainWindow(QMainWindow):
         self.auto_cb.toggled.connect(self._auto_toggled)
         self.s_threshold = LabeledSlider("Threshold", 1, 255, 128, "{:d}",
                                          tooltip="Brightness from which a cell becomes white")
-        self.s_threshold.valueChanged.connect(self._changed)
+        self.s_threshold.valueChanged.connect(self._image_changed)
         self.s_threshold.setEnabled(False)
         v.addWidget(self.auto_cb)
         v.addWidget(self.s_threshold)
         self.reset_btn = QPushButton("Reset image settings")
         self.reset_btn.clicked.connect(self._reset_image)
         v.addWidget(self.reset_btn)
+        self.apply_img_btn = QPushButton("Apply to the whole film")
+        self.apply_img_btn.setObjectName("primary")
+        self.apply_img_btn.setToolTip("The image settings are only shown for the frame on "
+                                      "screen - this calculates the whole film with them")
+        self.apply_img_btn.clicked.connect(self.apply_image)
+        self.apply_img_btn.setVisible(False)
+        v.addWidget(self.apply_img_btn)
         pl.addWidget(g)
 
         pl.addStretch(1)
@@ -664,6 +680,13 @@ class MainWindow(QMainWindow):
         lay.addWidget(self.mem_state)
         lay.addWidget(self.mem_info)
         lay.addSpacing(6)
+        self.apply_btn = QPushButton("Apply to the whole film")
+        self.apply_btn.setObjectName("primary")
+        self.apply_btn.setToolTip("The image settings are only shown for the frame on screen "
+                                  "- this calculates the whole film with them")
+        self.apply_btn.clicked.connect(self.apply_image)
+        self.apply_btn.setVisible(False)
+        lay.addWidget(self.apply_btn)
         lay.addWidget(self.fit_btn)
         lay.addWidget(self.export_btn)
         sb.addPermanentWidget(w, 1)
@@ -822,7 +845,7 @@ class MainWindow(QMainWindow):
                      ("border", self.border_combo)):
             self.settings_store.setValue(k, w.currentData())
         self._update_mode_widgets()
-        self._changed()
+        self._image_changed()
 
     def sound_fx(self) -> audio.SoundFx:
         return audio.SoundFx(volume_db=float(self.s_volume.value()),
@@ -1045,6 +1068,48 @@ class MainWindow(QMainWindow):
         else:
             self.recompute_timer.start()
 
+    def _image_changed(self, *_args) -> None:
+        """An image setting (brightness ... threshold, PETSCII look) changed. While the
+        film does not play only the frame on screen is calculated."""
+        if self._updating or self.clip is None:
+            return
+        if self.result is None or self.play_timer.isActive():
+            self._changed()
+            return
+        try:
+            s = self.current_settings()
+        except ValueError:
+            self._changed()
+            return
+        self._pending = s
+        self._pending_frames = {}
+        self._set_pending_ui(True)
+        if self.synchronous:
+            self.show_frame()
+        else:
+            self.preview_timer.start()
+
+    def _set_pending_ui(self, on: bool) -> None:
+        self.apply_btn.setVisible(on)
+        self.apply_img_btn.setVisible(on)
+        if on:
+            self.export_btn.setEnabled(False)
+            self.export_btn.setToolTip("Apply the image settings to the whole film first")
+            self.mem_state.setText("Image changed: only this frame is shown")
+            self.mem_state.setProperty("state", "warn")      # (the bar keeps its colour)
+            self._restyle(self.mem_state)
+            self.mem_state.setToolTip("The bar still shows the film with the old settings. "
+                                      "'Apply to the whole film' calculates it again.")
+
+    def apply_image(self) -> None:
+        """Calculate the whole film with the changed image settings."""
+        if self._pending is None:
+            return
+        self._pending = None
+        self._pending_frames = {}
+        self.recompute_timer.stop()
+        self.recompute()
+
     def _fps_changed(self, *_args) -> None:
         self._fps_warning()
         self._changed()
@@ -1166,7 +1231,7 @@ class MainWindow(QMainWindow):
             self._updating = True
             self.s_threshold.setValue(self.result.threshold)     # start from the auto value
             self._updating = False
-        self._changed()
+        self._image_changed()
 
     def _use_whole_clip(self) -> None:
         if self.clip is None:
@@ -1186,13 +1251,16 @@ class MainWindow(QMainWindow):
         self.s_threshold.reset()
         self.s_threshold.setEnabled(False)
         self._updating = False
-        self._changed()
+        self._image_changed()
 
     # ------------------------------------------------------------------ conversion
 
     def recompute(self) -> None:
         if self.clip is None:
             return
+        self._pending = None                        # the film gets all changes
+        self._pending_frames = {}
+        self._set_pending_ui(False)
         s = self.current_settings()
         if s.end <= s.start:
             self.result = None
@@ -1236,6 +1304,9 @@ class MainWindow(QMainWindow):
             return                                   # an older calculation - ignore
         self.calc_bar.setVisible(False)
         self.result = result
+        if self._play_after:
+            self._play_after = False
+            QTimer.singleShot(0, self.toggle_play)
         n = result.frames
         self.frame_slider.blockSignals(True)
         self.frame_slider.setRange(0, max(0, n - 1))
@@ -1376,6 +1447,9 @@ class MainWindow(QMainWindow):
     def toggle_play(self) -> None:
         if self.play_timer.isActive():
             self.stop_play()
+        elif self._pending is not None:                # play the film as it now is
+            self._play_after = True
+            self.apply_image()
         elif self.result is not None and self.result.frames > 1:
             self.play_timer.start(round(1000 / self.result.settings.fps))
             self.play_btn.setText("❚❚  Pause")
@@ -1415,23 +1489,38 @@ class MainWindow(QMainWindow):
             return
         i = min(self.frame_pos, r.frames - 1)
         src_index = int(r.indices[i])
-        img = preview_adjusted(self._source_image(src_index), r.settings.adj)
+        s = self._pending or r.settings
+        sym, threshold = r.bits[i], r.threshold
+        if self._pending is not None:                 # the changed image: this frame only
+            if src_index not in self._pending_frames:
+                if len(self._pending_frames) > 50:
+                    self._pending_frames.clear()
+                try:
+                    self._pending_frames[src_index] = project.frame_preview(self.clip, s,
+                                                                            src_index)
+                except Exception:  # noqa: BLE001 - keep the film as it is
+                    self._pending_frames[src_index] = (r.bits[i], r.threshold)
+                    s = r.settings
+            sym, threshold = self._pending_frames[src_index]
+        img = preview_adjusted(self._source_image(src_index), s.adj)
         self.src_pane.view.set_image(pil_to_qimage(img), smooth=self.clip.geometry != "native")
-        cm = r.settings.colours
+        cm = s.colours
         if cm == "bw":
-            self.c64_pane.view.set_image(bits_to_qimage(r.bits[i]), smooth=False)
-            extra = (f"threshold {r.threshold}"
-                     f"{' (auto)' if r.settings.adj.auto_threshold else ''}")
+            self.c64_pane.view.set_image(bits_to_qimage(sym), smooth=False)
+            extra = (f"threshold {threshold}"
+                     f"{' (auto)' if s.adj.auto_threshold else ''}")
         else:
-            rgb = symbols_to_rgb(r.bits[i], cm, r.settings.look)
+            rgb = symbols_to_rgb(sym, cm, s.look)
             if cm == "petscii":                      # with the border colour around it
                 from ..core.imageproc import C64_PALETTE
                 rgb = np.pad(np.asarray(rgb, np.uint8), ((16, 16), (16, 16), (0, 0)))
-                rgb[:16] = rgb[-16:] = C64_PALETTE[r.settings.border_colour]
-                rgb[:, :16] = rgb[:, -16:] = C64_PALETTE[r.settings.border_colour]
+                rgb[:16] = rgb[-16:] = C64_PALETTE[s.border_colour]
+                rgb[:, :16] = rgb[:, -16:] = C64_PALETTE[s.border_colour]
             self.c64_pane.view.set_image(rgb_to_qimage(rgb), smooth=False)
             extra = {"grey": "5 grey levels", "colour": "16 C64 colours",
                      "petscii": "PETSCII characters"}[cm]
+        if self._pending is not None:
+            extra += "  ·  preview of this frame - press 'Apply to the whole film'"
         fps = r.settings.fps
         t = i / fps
         self.c64_pane.info.setText(f"Frame {i + 1:,} / {r.frames:,}  ·  {extra}")

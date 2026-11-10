@@ -49,6 +49,9 @@ app and choose *Open*, or allow it in *System Settings › Privacy & Security*.
 - **Two more packers**: DELTA (TURBO against the last frame, with runs:
   about 30 % smaller, still fast) and DELTA + Huffman (nibble code: about
   half of TURBO, nearly ACX size, decodes faster than ACX)
+- **Quick image preview**: while the film does not play, image changes are
+  calculated only for the frame on screen; "Apply to the whole film" (or
+  Play) calculates the film.
 - **PETSCII in 2 colours with shading**: the look of classic PETSCII art -
   one character colour on one background, grey areas drawn with characters of
   the right density (checkerboards, letters, signs). Colour presets (C64 start

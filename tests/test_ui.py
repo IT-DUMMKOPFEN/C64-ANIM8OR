@@ -85,9 +85,36 @@ class UiTest(unittest.TestCase):
             w.fps_spin.setValue(6)
             # manual threshold and invert change the result
             before = w.result.bits.copy()
+            old = w.result
+            w.frame_slider.setValue(2)
             w.invert_cb.setChecked(True)
+            # not playing: only the frame on screen is calculated (a preview) ...
+            self.assertIs(w.result, old)
+            self.assertTrue(w.apply_btn.isVisibleTo(w))
+            self.assertFalse(w.export_btn.isEnabled())
+            src = int(old.indices[2])
+            self.assertTrue(np.array_equal(w._pending_frames[src][0], 1 - before[2]))
+            self.assertIn("preview of this frame", w.c64_pane.info.text())
+            w.frame_slider.setValue(3)                           # other frames too
+            self.assertIn(int(old.indices[3]), w._pending_frames)
+            # ... and "Apply to the whole film" calculates the film
+            w.apply_image()
             self.assertTrue(np.array_equal(w.result.bits, 1 - before))
+            self.assertFalse(w.apply_btn.isVisibleTo(w))
+            self.assertTrue(w.export_btn.isEnabled())
+            # while it plays, a change goes to the whole film at once
+            w.play_timer.start(1000)
             w.invert_cb.setChecked(False)
+            w.play_timer.stop()
+            self.assertTrue(np.array_equal(w.result.bits, before))
+            # a change of another setting takes the image changes along
+            w.invert_cb.setChecked(True)
+            w.fps_spin.setValue(5)
+            self.assertIsNone(w._pending)
+            self.assertTrue(w.result.settings.adj.invert)
+            w.invert_cb.setChecked(False)
+            w.apply_image()
+            w.fps_spin.setValue(6)
             # export
             files = w.export_to(Path(d) / "out", "demo")
             for f in files.all():
@@ -287,6 +314,8 @@ class UiTest(unittest.TestCase):
         w.petset_combo.setCurrentIndex(2)                       # text + reversed
         w.petscheme_combo.setCurrentIndex(2)                    # one colour
         self.assertTrue(w.fg_combo.isVisibleTo(w))
+        self.assertTrue(w.apply_btn.isVisibleTo(w))             # (a preview of this frame)
+        w.apply_image()
         self.assertEqual(w.result.settings.crunch_mode, "petscii_mono")
         self.assertEqual(w.result.settings.look, {"lower": True, "bg": 0, "fg": 5,
                                                   "border": 5})
@@ -300,6 +329,7 @@ class UiTest(unittest.TestCase):
         self.assertLessEqual(w.result.size, size)
         # the preset "C64 start screen": 2 colours with shading, light blue on blue
         w.preset_combo.activated.emit(1)
+        w.apply_image()
         s = w.result.settings
         self.assertEqual((s.petscii_scheme, s.petscii_set, s.fg, s.bg, s.border),
                          ("shade", "all", 14, 6, -1))
@@ -310,6 +340,7 @@ class UiTest(unittest.TestCase):
         w.frame_slider.setValue(w.result.frames // 2)
         self.shot(w, "18_petscii_shade")
         w.border_combo.setCurrentIndex(1)                       # black border
+        w.apply_image()
         self.assertEqual(w.result.settings.look["border"], 0)
         w.steady_combo.setCurrentIndex(0)
         w.close()

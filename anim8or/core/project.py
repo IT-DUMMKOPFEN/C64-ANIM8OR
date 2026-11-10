@@ -361,6 +361,37 @@ def petscii_frames(clip: SourceClip, s: Settings, used: np.ndarray,
     return out
 
 
+def frame_preview(clip: SourceClip, s: Settings, src: int) -> tuple[np.ndarray, int]:
+    """One frame with the settings - quick, for the preview while the image
+    settings change: (symbols like one frame of Result.bits, threshold).
+    Unlike the whole film: the automatic threshold / levels come from this
+    frame only, and the flicker filter and the PETSCII stability (which
+    depend on the frames before) are left out."""
+    used = np.array([int(src)])
+    source = clip.fine if s.quarter else clip.cells
+    if s.colours == "petscii":
+        from . import petscii, video
+        from .imageproc import apply_colour
+        for _, img in video.full_frames(clip, used):
+            x = apply_colour(img, s.adj)
+            if s.adj.invert:
+                x = 255.0 - x
+            ch, co = petscii.convert_frame(x, None, 0, s.petscii_set, s.petscii_scheme,
+                                           s.fg, s.bg)
+            return np.stack([ch, co]).astype(np.uint8), 0
+        raise ValueError(f"frame {src} could not be read")
+    if s.colours == "colour":
+        return to_colour_symbols(source[used], s.adj)[0], 0
+    if s.colours == "grey":
+        grey = to_grey(source[used], s.adj)
+        if s.adj.auto_threshold:
+            grey = auto_levels(grey)
+        return to_grey_symbols(grey)[0], 0
+    grey = to_grey(source[used], s.adj)
+    threshold = otsu_threshold(grey) if s.adj.auto_threshold else int(s.adj.threshold)
+    return to_bits(grey, threshold)[0], threshold
+
+
 def cells_of(bits: np.ndarray, quarter: bool, mono: bool = False) -> np.ndarray:
     """The values the packer stores: the bits themselves, quarter-block symbols, or
     for PETSCII (n, 2, 25, 40) the 2000 cells (characters, then colours); PETSCII
