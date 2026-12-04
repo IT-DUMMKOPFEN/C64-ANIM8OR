@@ -2,7 +2,7 @@
 Type=Application
 Name=C64-ANIM8OR
 GenericName=C64 PETSCII animation converter
-Comment=Convert GIF animations and videos into C64 PETSCII animations (experimental)
+Comment=Convert GIF animations and videos into C64 PETSCII animations
 Exec=C64-ANIM8OR %f
 Icon=c64-anim8or
 Terminal=false

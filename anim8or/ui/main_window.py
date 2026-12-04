@@ -295,9 +295,9 @@ class MainWindow(QMainWindow):
         spacer = QWidget()
         spacer.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         tb.addWidget(spacer)
-        badge = QLabel(f"{APP_NAME}  {VERSION}  ·  {STATUS.upper()} TOOL  ")
+        badge = QLabel(f"{APP_NAME}  {VERSION}  ·  {STATUS.upper()}  ")
         badge.setObjectName("badge")
-        badge.setToolTip("Experimental version: please report problems.")
+        badge.setToolTip("Stable version 1.0. Please report problems in the GitHub issues.")
         tb.addWidget(badge)
 
     def _build_central(self) -> None:

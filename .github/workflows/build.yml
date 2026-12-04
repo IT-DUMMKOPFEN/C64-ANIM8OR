@@ -3,7 +3,7 @@ name: Build
 # Builds the apps for Windows, macOS (Apple Silicon) and Linux (AppImage) and runs
 # a self test of every built app.
 #   * by hand (Actions > Build > Run workflow): build and test; with "release_tag"
-#     (e.g. v0.9a) also publish the GitHub release (the tag is created by GitHub)
+#     (e.g. v1.0) also publish the GitHub release (the tag is created by GitHub)
 #   * on a version tag (v*): build, test and publish the GitHub release
 on:
   push:
@@ -14,7 +14,7 @@ on:
         description: "Which systems (all, windows-x64, macos-arm64, linux-x86_64)"
         default: all
       release_tag:
-        description: "Publish as release with this tag (e.g. v0.9a); empty = build only"
+        description: "Publish as release with this tag (e.g. v1.0); empty = build only"
         default: ""
 
 permissions:
@@ -57,8 +57,8 @@ jobs:
             echo "publish=true" >> "$GITHUB_OUTPUT"
             echo "tag=$TAG" >> "$GITHUB_OUTPUT"
             gh release view "$TAG" >/dev/null 2>&1 || \
-              gh release create "$TAG" --prerelease --target "$GITHUB_SHA" \
-                --title "C64-ANIM8OR ${TAG#v} (Experimental)" \
+              gh release create "$TAG" --latest --target "$GITHUB_SHA" \
+                --title "C64-ANIM8OR ${TAG#v}" \
                 --notes-file packaging/RELEASE_NOTES.md
           else
             echo "publish=false" >> "$GITHUB_OUTPUT"

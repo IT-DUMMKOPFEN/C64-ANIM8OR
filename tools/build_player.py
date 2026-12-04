@@ -87,7 +87,7 @@ def file_base(name: str) -> str:
 
 
 def fill_template(fps: int, data_file: str, prg_file: str, player_file: str = "player.asm",
-                  title: str = "-", version: str = "0.9a", quality: str = "full",
+                  title: str = "-", version: str = "1.0", quality: str = "full",
                   end_mode: int = 0, timer: int = DEFAULT_TIMER) -> str:
     template, target, sound, mode = VARIANTS[quality][:4]
     fmt = VARIANTS[quality][4] if len(VARIANTS[quality]) > 4 else 0
@@ -106,7 +106,7 @@ def fill_template(fps: int, data_file: str, prg_file: str, player_file: str = "p
 
 
 def fill_cart(player_file: str, data_file: str, crt_file: str, banks: int, name: str = "ANIM8OR",
-              cart_file: str = "cart.asm", title: str = "-", version: str = "0.9a") -> str:
+              cart_file: str = "cart.asm", title: str = "-", version: str = "1.0") -> str:
     t = (RES / "easyflash_template.asm").read_text(encoding="utf-8")
     for k, v in {"@PLAYER_FILE@": player_file, "@DATA_FILE@": data_file,
                  "@CRT_FILE@": crt_file, "@BANKS@": str(banks), "@CRT_NAME@": name,

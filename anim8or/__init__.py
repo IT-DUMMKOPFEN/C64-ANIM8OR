@@ -1,9 +1,9 @@
 """C64-ANIM8OR - converts GIF animations and videos into C64 PETSCII animations.
 
-Experimental tool. Idea and packer by IT-Dummkopfen.
+Idea and packer by IT-Dummkopfen.
 """
 
 APP_NAME = "C64-ANIM8OR"
-VERSION = "0.9a"
-STATUS = "Experimental"
+VERSION = "1.0"
+STATUS = "Stable"
 AUTHOR = "IT-Dummkopfen"

@@ -1,10 +1,9 @@
 # C64-ANIM8OR
 
-**Version 0.9a – Experimental tool.** Idea and packer by **IT-Dummkopfen**.
+**Version 1.0** – stable release. Idea and packer by **IT-Dummkopfen**.
 
-C64-ANIM8OR turns GIF animations and videos into black-and-white PETSCII
-animations that play on a real Commodore 64 – flicker-free and in an endless
-loop. Every C64 text character becomes one "pixel", so the picture is
+C64-ANIM8OR turns GIF animations and videos into PETSCII animations that
+play on a real Commodore 64 – flicker-free and in an endless loop. Every C64 text character becomes one "pixel", so the picture is
 40 × 25 cells – or, with the quality **quarter blocks**, every character shows
 2 × 2 quarter blocks (16 PETSCII characters) and the picture has 80 × 50 points.
 
@@ -110,7 +109,7 @@ python tools/build_player.py                  # after changing a player template
 ```
 
 Builds for all systems are made by GitHub Actions (*Actions › Build › Run
-workflow*). Enter a `release_tag` such as `v0.9` to publish the builds as a
+workflow*). Enter a `release_tag` such as `v1.0` to publish the builds as a
 GitHub release; pushing a tag `v…` does the same.
 
 ## License

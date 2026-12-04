@@ -77,7 +77,7 @@ class InfoDialog(QDialog):
         title = QLabel(f"<div style='font-size:24px; font-weight:bold'>{APP_NAME}</div>"
                        f"<div style='font-size:15px'>Version {VERSION}</div>"
                        f"<div style='color:{badge}; font-weight:bold; letter-spacing:1px'>"
-                       f"{STATUS.upper()} TOOL</div>"
+                       f"{STATUS.upper()} VERSION</div>"
                        f"<div>Idea and packer by {AUTHOR}</div>")
         title.setTextFormat(Qt.TextFormat.RichText)
         top.addWidget(title, 1)

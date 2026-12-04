@@ -1,4 +1,4 @@
-**C64-ANIM8OR 0.9a – Experimental tool.** Idea and packer by IT-Dummkopfen.
+**C64-ANIM8OR 1.0 – stable release.** Idea and packer by IT-Dummkopfen.
 
 Turns GIF animations and videos (MP4 …) into PETSCII animations (black/white, grey, 16 colours or full PETSCII)
 that play on a real Commodore 64 – flicker-free and in an endless loop.
@@ -7,10 +7,10 @@ that play on a real Commodore 64 – flicker-free and in an endless loop.
 
 | System | File |
 |---|---|
-| Windows 10/11 (64 bit) | `C64-ANIM8OR-0.9a-windows-x64.zip` – unzip, start `C64-ANIM8OR.exe` |
-| macOS 11+ (Apple Silicon) | `C64-ANIM8OR-0.9a-macos-arm64.dmg` – drag the app to *Applications* |
-| Linux (x86-64) | `C64-ANIM8OR-0.9a-linux-x86_64.AppImage` – `chmod +x`, then start |
-| Linux (x86-64) | `C64-ANIM8OR-0.9a-linux-x86_64.tar.gz` – the same without AppImage |
+| Windows 10/11 (64 bit) | `C64-ANIM8OR-1.0-windows-x64.zip` – unzip, start `C64-ANIM8OR.exe` |
+| macOS 11+ (Apple Silicon) | `C64-ANIM8OR-1.0-macos-arm64.dmg` – drag the app to *Applications* |
+| Linux (x86-64) | `C64-ANIM8OR-1.0-linux-x86_64.AppImage` – `chmod +x`, then start |
+| Linux (x86-64) | `C64-ANIM8OR-1.0-linux-x86_64.tar.gz` – the same without AppImage |
 
 **macOS:** the app is not signed by Apple. On the first start, right-click the
 app and choose *Open*, or allow it in *System Settings › Privacy & Security*.
@@ -18,7 +18,7 @@ app and choose *Open*, or allow it in *System Settings › Privacy & Security*.
 **Windows:** SmartScreen may warn about an unknown publisher – choose
 *More info › Run anyway*.
 
-### New in 0.9a
+### New since 0.8a
 
 - **ACX cruncher**: a real LZ cruncher made for video. It copies from the
   previous frame (also shifted, for motion), the data is usually 35–65 % of
@@ -79,7 +79,7 @@ app and choose *Open*, or allow it in *System Settings › Privacy & Security*.
 - Late frames are now shown at once and the film catches up (real time)
 - macOS build on the macos-15 runner (macos-14 was retired by GitHub)
 
-### Everything in 0.9a
+### Everything in 1.0
 
 - Import of GIF animations and videos (MP4, MOV, WEBM, MKV, AVI …)
 - Centre 4:3 crop for every other format (e.g. 16:9)
@@ -95,4 +95,4 @@ app and choose *Open*, or allow it in *System Settings › Privacy & Security*.
   ready-to-run `.prg` (black screen and border, endless loop)
 - Day mode and C64-blue night mode, full help and info page
 
-This is an experimental version – please report problems in the issues.
+This is the first stable release – please report problems in the issues.
