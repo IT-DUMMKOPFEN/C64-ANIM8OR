@@ -188,6 +188,13 @@ jobs:
         run: |
           ls -l release
           echo "::notice title=Files ${{ matrix.target }}::$(ls -l release | tail -n +2 | awk '{print $5" "$9}' | tr '\n' ';')"
+      - name: Download under Actions
+        uses: actions/upload-artifact@v4
+        with:
+          name: C64-ANIM8OR-${{ env.VERSION }}-${{ matrix.target }}
+          path: release/*
+          compression-level: 0
+          retention-days: 90
       - name: Upload to the release
         if: needs.prepare.outputs.publish == 'true'
         shell: bash
